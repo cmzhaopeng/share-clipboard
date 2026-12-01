@@ -44,6 +44,7 @@ type App struct {
 	mu     sync.RWMutex
 	db     *sql.DB
 	events *eventHub
+	limit  loginLimiter
 }
 
 type loginRequest struct {
@@ -202,12 +203,18 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	username := strings.TrimSpace(req.Username)
+	ip := clientIP(r)
+	if a.limit.blocked(ip, username) {
+		tooManyAttempts(w)
+		return
+	}
 	ok, err := a.checkPassword(username, req.Password)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "login failed"})
 		return
 	}
 	if !ok {
+		a.limit.fail(ip, username)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
 		return
 	}
@@ -366,12 +373,18 @@ func (a *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "current password and new password are required"})
 		return
 	}
+	ip := clientIP(r)
+	if a.limit.blocked(ip, user.Username) {
+		tooManyAttempts(w)
+		return
+	}
 	ok, err := a.checkPassword(user.Username, req.CurrentPassword)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "change password failed"})
 		return
 	}
 	if !ok {
+		a.limit.fail(ip, user.Username)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "current password is incorrect"})
 		return
 	}
