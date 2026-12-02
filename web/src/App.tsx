@@ -49,6 +49,8 @@ function savedView(): View {
 }
 
 const COLLAPSE_CHARS = 280;
+// An item with more files than this shows the first few, so its actions stay within reach.
+const COLLAPSED_ATTACHMENTS = 6;
 
 function App() {
   const [sessionChecked, setSessionChecked] = useState(false);
@@ -76,6 +78,7 @@ function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>('private');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [allFiles, setAllFiles] = useState<Record<string, boolean>>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [viewing, setViewing] = useState<Attachment | null>(null);
   const [fileBusy, setFileBusy] = useState<Record<string, boolean>>({});
@@ -622,12 +625,21 @@ function App() {
     const long = item.message.length > COLLAPSE_CHARS || item.message.split('\n').length > 8;
     const isExpanded = expanded[item.id];
     const mine = item.createdBy === currentUser;
+    const fileCount = item.attachments.length;
+    const foldFiles = fileCount > COLLAPSED_ATTACHMENTS && !allFiles[item.id];
+    const shownFiles = foldFiles ? item.attachments.slice(0, COLLAPSED_ATTACHMENTS) : item.attachments;
     return (
       <article key={item.id} className={`item-card ${item.visibility === 'private' ? 'private-item-card' : ''}`}>
         <div className="item-meta">
           <span>{mine ? '我' : item.createdBy || '未知用户'}</span>
           <span>·</span>
           <time dateTime={item.createdAt}>{formatTime(item.createdAt)}</time>
+          {fileCount > 1 && (
+            <>
+              <span>·</span>
+              <span>{fileCount} 个文件</span>
+            </>
+          )}
           {item.source === 'api' && (
             <span className="source-badge" title="通过 API 令牌上传">
               来自 {item.sourceName || 'API'}
@@ -644,7 +656,12 @@ function App() {
             )}
           </>
         )}
-        {item.attachments.length > 0 && <div className="attachment-grid">{item.attachments.map((attachment) => renderAttachment(item.id, attachment))}</div>}
+        {fileCount > 0 && <div className="attachment-grid">{shownFiles.map((attachment) => renderAttachment(item.id, attachment))}</div>}
+        {fileCount > COLLAPSED_ATTACHMENTS && (
+          <button type="button" className="secondary block" onClick={() => setAllFiles((cur) => ({ ...cur, [item.id]: !cur[item.id] }))}>
+            {foldFiles ? `显示全部 ${fileCount} 个文件（还有 ${fileCount - COLLAPSED_ATTACHMENTS} 个）` : `收起，只显示前 ${COLLAPSED_ATTACHMENTS} 个`}
+          </button>
+        )}
         <div className="item-actions">
           {item.message && (
             <button type="button" className="secondary" onClick={() => void copyMessage(item)}>
