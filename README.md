@@ -51,6 +51,7 @@ Shared Clipboard is designed for the simple case of moving content between your 
 - Live updates: other devices see new and deleted items within a second (Server-Sent Events)
 - Content type detection on upload (extension, then file signature) when the client sends a generic type
 - Mobile-first UI that works as an iPhone home-screen web app
+- Appearance settings per device (设置 → 外观): six themes (护眼米黄 by default, 纸白, 暖墨, 午夜蓝, 纯黑, or follow the system), seven accent colors and a larger text size
 - Delete items together with their stored files
 
 ### Drive (网盘)

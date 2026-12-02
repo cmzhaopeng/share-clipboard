@@ -36,6 +36,15 @@ type Props = {
   onOpenFile: (attachment: Attachment) => void;
 };
 
+function FolderIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.6c.6 0 1.2.25 1.6.7l1.1 1.1c.2.2.45.3.7.3h6A2.5 2.5 0 0 1 21 9.6v7.9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z" fill="currentColor" opacity="0.9" />
+      <path d="M3 10h18" stroke="var(--surface)" strokeWidth="1.2" opacity="0.5" />
+    </svg>
+  );
+}
+
 const emptyListing: DriveListing = { folder: null, path: [], items: [] };
 
 const scopeLabels: Record<DriveScope, string> = { mine: '我的网盘', shared: '共享文件', trash: '回收站' };
@@ -315,7 +324,7 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
   const rootLabel = scopeLabels[scope];
 
   function renderIcon(node: DriveNode) {
-    if (node.kind === 'folder') return <div className="drive-icon folder">📁</div>;
+    if (node.kind === 'folder') return <div className="drive-icon folder"><FolderIcon /></div>;
     if (node.previewUrl) return <img className="drive-icon" src={node.previewUrl} alt="" loading="lazy" />;
     const kind = attachmentKind(asAttachment(node));
     return <div className={`drive-icon file-icon kind-${kind}`}>{kind === 'video' ? '▶' : fileExtension(node.name)}</div>;
@@ -592,7 +601,7 @@ function MoveDialog({ node, onCancel, onMove }: MoveProps) {
             {folders.map((folder) => (
               <li key={folder.id} className="drive-row">
                 <button type="button" className="drive-open" onClick={() => setFolderId(folder.id)}>
-                  <div className="drive-icon folder">📁</div>
+                  <div className="drive-icon folder"><FolderIcon /></div>
                   <span className="drive-text"><span className="drive-name">{folder.name}</span></span>
                 </button>
               </li>

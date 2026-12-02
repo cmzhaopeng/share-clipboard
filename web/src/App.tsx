@@ -17,6 +17,7 @@ import {
   type UserRecord,
 } from './api';
 import ApiTokensPanel from './ApiTokensPanel';
+import AppearancePanel from './AppearancePanel';
 import DrivePanel from './DrivePanel';
 import AttachmentViewer, { fileExtension } from './AttachmentViewer';
 import { attachmentKind, copyAttachment, copyKind, shareAttachment, shareLabel } from './fileActions';
@@ -806,6 +807,8 @@ function App() {
               <h2>设置</h2>
               <button type="button" className="secondary" onClick={() => setSettingsOpen(false)}>完成</button>
             </div>
+
+            <AppearancePanel />
 
             <section className="sheet-section">
               <h3>修改我的密码</h3>
