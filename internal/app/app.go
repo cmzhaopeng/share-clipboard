@@ -179,6 +179,14 @@ func (a *App) frontendHandler() http.Handler {
 					http.NotFound(w, r)
 					return
 				}
+				// Built assets have content hashes in their names and never change; everything else
+				// (index.html above all) must be revalidated, or home-screen web apps on iOS keep
+				// running an old release for hours after a deploy.
+				if strings.HasPrefix(r.URL.Path, "/assets/") {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				} else {
+					w.Header().Set("Cache-Control", "no-cache")
+				}
 				path := filepath.Join(a.cfg.StaticDir, filepath.Clean(r.URL.Path))
 				if stat, err := os.Stat(path); err == nil && !stat.IsDir() {
 					fs.ServeHTTP(w, r)

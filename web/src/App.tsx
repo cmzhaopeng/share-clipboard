@@ -21,6 +21,7 @@ import DrivePanel from './DrivePanel';
 import AttachmentViewer, { fileExtension } from './AttachmentViewer';
 import { attachmentKind, copyAttachment, copyKind, shareAttachment, shareLabel } from './fileActions';
 import { formatSize, formatTime } from './format';
+import { newerBuildAvailable } from './version';
 import { discardUpload, findResumableUpload, forgetUpload, isAbortError, uploadFile } from './uploader';
 
 type PendingFile = {
@@ -79,6 +80,8 @@ function App() {
   const [uploading, setUploading] = useState(false);
   const [view, setView] = useState<View>(savedView);
   const [driveReload, setDriveReload] = useState(0);
+  const [updateReady, setUpdateReady] = useState(false);
+  const safeToReloadRef = useRef(false);
   const uploadAbortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -105,12 +108,21 @@ function App() {
     };
   }, []);
 
+  // Reloading for a new release must not throw away a draft, an upload or an open file.
+  safeToReloadRef.current = view === 'clipboard' && !busy && !message.trim() && pendingFiles.length === 0 && !viewing && !settingsOpen;
+
   // Home-screen web apps have no pull-to-refresh and are often resumed from the background:
-  // reload the list whenever the app comes back to the foreground.
+  // reload the list whenever the app comes back to the foreground, and pick up a new release.
   useEffect(() => {
     if (!authenticated) return;
     const onVisible = () => {
-      if (document.visibilityState === 'visible') void refreshItems(true);
+      if (document.visibilityState !== 'visible') return;
+      void refreshItems(true);
+      void newerBuildAvailable().then((newer) => {
+        if (!newer) return;
+        if (safeToReloadRef.current) window.location.reload();
+        else setUpdateReady(true);
+      });
     };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('pageshow', onVisible);
@@ -855,6 +867,13 @@ function App() {
       )}
 
       {viewing && <AttachmentViewer attachment={viewing} onClose={closeViewer} onToast={showToast} />}
+      {updateReady && (
+        <div className="update-banner" role="status">
+          <span>有新版本可用</span>
+          <button type="button" onClick={() => window.location.reload()}>立即刷新</button>
+          <button type="button" className="ghost" onClick={() => setUpdateReady(false)} aria-label="稍后">稍后</button>
+        </div>
+      )}
       {toast && <div className="toast" role="status">{toast}</div>}
     </div>
   );

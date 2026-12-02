@@ -358,6 +358,27 @@ label > span { display: block; color: var(--muted); margin-bottom: 8px; }
   animation: slide-up 0.15s ease-out;
 }
 
+/* ---------- Update banner ---------- */
+.update-banner {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(16px + var(--safe-bottom));
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 520px;
+  margin: 0 auto;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--card);
+  border: 1px solid var(--accent);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+}
+.update-banner span { flex: 1 1 auto; }
+.update-banner button { min-height: 38px; padding: 6px 12px; font-size: 14px; }
+
 /* ---------- View switch & drive ---------- */
 .view-switch { margin-bottom: 12px; }
 .view-switch button { min-height: 40px; font-weight: 600; }

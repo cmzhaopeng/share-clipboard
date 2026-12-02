@@ -523,3 +523,38 @@ func TestFormFieldNamesIgnoreSpacesAndCase(t *testing.T) {
 		t.Fatalf("urlencoded spaced key status=%d body=%s", resp.StatusCode, body)
 	}
 }
+
+func TestFrontendCacheHeaders(t *testing.T) {
+	staticDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(staticDir, "assets"), 0o755)
+	_ = os.WriteFile(filepath.Join(staticDir, "index.html"), []byte(`<script src="/assets/index-abc.js"></script>`), 0o644)
+	_ = os.WriteFile(filepath.Join(staticDir, "assets", "index-abc.js"), []byte("1"), 0o644)
+	application, err := New(Config{
+		DataDir:                t.TempDir(),
+		BootstrapAdminUsername: "tester",
+		BootstrapAdminPassword: "secret-pass",
+		SessionSecret:          "test-session-secret-123456",
+		StaticDir:              staticDir,
+		AllowInsecureHTTP:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(application.Handler())
+	defer server.Close()
+	for path, want := range map[string]string{
+		"/":                    "no-cache",
+		"/index.html":          "no-cache",
+		"/some/client/route":   "no-cache",
+		"/assets/index-abc.js": "public, max-age=31536000, immutable",
+	} {
+		resp, err := http.Get(server.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if got := resp.Header.Get("Cache-Control"); resp.StatusCode != http.StatusOK || got != want {
+			t.Fatalf("%s: status=%d Cache-Control=%q, want %q", path, resp.StatusCode, got, want)
+		}
+	}
+}
