@@ -17,7 +17,8 @@ import {
 import { fileExtension } from './AttachmentViewer';
 import { attachmentKind } from './fileActions';
 import { formatSize, formatTime } from './format';
-import { discardUpload, findResumableUpload, forgetUpload, isAbortError, sendErrorText, uploadFile } from './uploader';
+import { PHOTO_ACCEPT, discardUpload, findResumableUpload, forgetUpload, isAbortError, sendErrorText, uploadFile } from './uploader';
+import { notePickerOpened } from './version';
 
 type UploadTask = {
   id: string;
@@ -80,6 +81,7 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
   const [dragging, setDragging] = useState(false);
   const controllers = useRef<Record<string, AbortController>>({});
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const loadSeq = useRef(0);
 
   const load = useCallback(async () => {
@@ -214,6 +216,11 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
     const active = controllers.current;
     return () => Object.values(active).forEach((controller) => controller.abort());
   }, []);
+
+  function openPicker(input: React.RefObject<HTMLInputElement | null>) {
+    notePickerOpened();
+    input.current?.click();
+  }
 
   async function newFolder() {
     const name = window.prompt('新建文件夹名称');
@@ -461,11 +468,23 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
       <div className="drive-toolbar">
         {canEdit && (
           <>
-            <button type="button" onClick={() => fileInputRef.current?.click()}>上传文件</button>
+            <button type="button" onClick={() => openPicker(fileInputRef)}>上传文件</button>
+            <button type="button" className="secondary" onClick={() => openPicker(photoInputRef)}>上传照片</button>
             <button type="button" className="secondary" onClick={() => void newFolder()}>新建文件夹</button>
             <input
               ref={fileInputRef}
               type="file"
+              multiple
+              hidden
+              onChange={(event) => {
+                if (event.target.files) enqueue(event.target.files);
+                event.target.value = '';
+              }}
+            />
+            <input
+              ref={photoInputRef}
+              type="file"
+              accept={PHOTO_ACCEPT}
               multiple
               hidden
               onChange={(event) => {

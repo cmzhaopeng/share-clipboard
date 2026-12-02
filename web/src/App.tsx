@@ -22,8 +22,8 @@ import DrivePanel from './DrivePanel';
 import AttachmentViewer, { fileExtension } from './AttachmentViewer';
 import { attachmentKind, copyAttachment, copyKind, shareAttachment, shareLabel } from './fileActions';
 import { formatSize, formatTime } from './format';
-import { newerBuildAvailable } from './version';
-import { MAX_ITEM_FILES, discardUpload, findResumableUpload, forgetUpload, isAbortError, sendErrorText, uploadFile } from './uploader';
+import { autoReload, mayAutoReload, newerBuildAvailable, notePickerOpened } from './version';
+import { MAX_ITEM_FILES, PHOTO_ACCEPT, discardUpload, findResumableUpload, forgetUpload, isAbortError, sendErrorText, uploadFile } from './uploader';
 
 type PendingFile = {
   id: string;
@@ -87,6 +87,7 @@ function App() {
   const safeToReloadRef = useRef(false);
   const uploadAbortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingFilesRef = useRef<PendingFile[]>([]);
   const toastTimer = useRef<number | undefined>(undefined);
@@ -123,7 +124,7 @@ function App() {
       void refreshItems(true);
       void newerBuildAvailable().then((newer) => {
         if (!newer) return;
-        if (safeToReloadRef.current) window.location.reload();
+        if (safeToReloadRef.current && mayAutoReload()) autoReload();
         else setUpdateReady(true);
       });
     };
@@ -291,6 +292,11 @@ function App() {
       if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
       return current.filter((entry) => entry.id !== id);
     });
+  }
+
+  function openPicker(input: React.RefObject<HTMLInputElement | null>) {
+    notePickerOpened();
+    input.current?.click();
   }
 
   function removeAllPendingFiles() {
@@ -730,7 +736,21 @@ function App() {
               }}
             >
               <button type="button" className="secondary" onClick={() => void pasteFromClipboard()}>粘贴</button>
-              <button type="button" className="secondary" onClick={() => fileInputRef.current?.click()}>照片 / 文件</button>
+              <button type="button" className="secondary" onClick={() => openPicker(photoInputRef)}>照片</button>
+              <button type="button" className="secondary" onClick={() => openPicker(fileInputRef)}>文件</button>
+              <input
+                ref={photoInputRef}
+                type="file"
+                accept={PHOTO_ACCEPT}
+                multiple
+                hidden
+                onChange={(event) => {
+                  if (event.target.files) {
+                    addFiles(event.target.files);
+                    event.target.value = '';
+                  }
+                }}
+              />
               <input
                 ref={fileInputRef}
                 type="file"

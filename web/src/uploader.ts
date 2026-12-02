@@ -7,6 +7,9 @@
 export const CHUNK_SIZE = 2 * 1024 * 1024;
 // Files one clipboard item can carry; matches maxItemUploads in internal/app/uploads.go.
 export const MAX_ITEM_FILES = 100;
+// For the photo buttons. Naming HEIC explicitly lets iOS hand over the original instead of
+// converting every picked photo to JPEG first (the server converts HEIC itself).
+export const PHOTO_ACCEPT = 'image/heic,image/heif,image/*,video/*';
 const MAX_RETRIES = 6;
 const CHUNK_TIMEOUT_MS = 120_000;
 
