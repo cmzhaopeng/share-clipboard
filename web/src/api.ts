@@ -105,16 +105,12 @@ export function listItems(): Promise<Item[]> {
   return request<Item[]>('/api/items');
 }
 
-export function createItem(message: string, files: File[], visibility: 'shared' | 'private' = 'shared'): Promise<Item> {
-  const form = new FormData();
-  if (message.trim()) {
-    form.set('message', message);
-  }
-  form.set('visibility', visibility);
-  files.forEach((file) => form.append('attachments', file));
+// Creates an item from text plus finished resumable uploads (see uploader.ts).
+export function createItemFromUploads(message: string, uploadIds: string[], visibility: 'shared' | 'private' = 'shared'): Promise<Item> {
   return request<Item>('/api/items', {
     method: 'POST',
-    body: form,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: message.trim(), visibility, uploads: uploadIds }),
   });
 }
 
@@ -154,4 +150,84 @@ export function createToken(name: string): Promise<ApiToken> {
 
 export function revokeToken(id: string): Promise<void> {
   return request<void>(`/api/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export type DriveNode = {
+  id: string;
+  owner: string;
+  parentId: string;
+  kind: 'folder' | 'file';
+  name: string;
+  size: number;
+  mimeType: string;
+  visibility: 'shared' | 'private';
+  sharedByParent: boolean;
+  createdAt: string;
+  updatedAt: string;
+  storedName?: string;
+  url?: string;
+  previewUrl?: string;
+  inlineUrl?: string;
+  trashedAt?: string;
+  // Folder path ("a/b") on search results and recycle-bin entries; empty = drive root.
+  location?: string;
+};
+
+export type DriveListing = {
+  folder: DriveNode | null;
+  path: DriveNode[];
+  items: DriveNode[];
+};
+
+export type DriveScope = 'mine' | 'shared' | 'trash';
+
+export function listDrive(scope: DriveScope, folderId = ''): Promise<DriveListing> {
+  const params = new URLSearchParams({ scope });
+  if (folderId) params.set('folder', folderId);
+  return request<DriveListing>(`/api/drive/list?${params}`);
+}
+
+function postJSON<T>(url: string, body: unknown, method = 'POST'): Promise<T> {
+  return request<T>(url, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+export function createDriveFolder(parentId: string, name: string): Promise<DriveNode> {
+  return postJSON<DriveNode>('/api/drive/folders', { parentId, name });
+}
+
+export function addDriveFile(parentId: string, uploadId: string): Promise<DriveNode> {
+  return postJSON<DriveNode>('/api/drive/files', { parentId, uploadId });
+}
+
+export function saveAttachmentToDrive(itemId: string, storedName: string, parentId = ''): Promise<DriveNode> {
+  return postJSON<DriveNode>('/api/drive/save', { parentId, itemId, storedName });
+}
+
+export function updateDriveNode(id: string, patch: { name?: string; parentId?: string; visibility?: 'shared' | 'private' }): Promise<DriveNode> {
+  return postJSON<DriveNode>(`/api/drive/nodes/${encodeURIComponent(id)}`, patch, 'PATCH');
+}
+
+// deleteDriveNode moves a node to the recycle bin, or deletes it for good with permanent.
+export function deleteDriveNode(id: string, permanent = false): Promise<void> {
+  return request<void>(`/api/drive/nodes/${encodeURIComponent(id)}${permanent ? '?permanent=1' : ''}`, { method: 'DELETE' });
+}
+
+export function restoreDriveNode(id: string): Promise<DriveNode> {
+  return postJSON<DriveNode>('/api/drive/restore', { id });
+}
+
+export function emptyDriveTrash(): Promise<void> {
+  return request<void>('/api/drive/trash', { method: 'DELETE' });
+}
+
+export function searchDrive(scope: 'mine' | 'shared', q: string, signal?: AbortSignal): Promise<DriveListing> {
+  return request<DriveListing>(`/api/drive/search?${new URLSearchParams({ scope, q })}`, { signal });
+}
+
+export function driveZipUrl(id: string): string {
+  return `/api/drive/zip/${encodeURIComponent(id)}`;
 }

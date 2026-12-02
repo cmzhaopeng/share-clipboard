@@ -43,13 +43,25 @@ Shared Clipboard is designed for the simple case of moving content between your 
 
 ### Core clipboard flow
 - Create text entries from the browser
-- Upload one or more attachments with an entry
+- Upload one or more attachments with an entry, with per-file and overall progress bars
+- Resumable uploads (up to 2 GB per file): files go up in 2 MB chunks; dropped connections retry automatically, a paused or failed upload continues from where it stopped (also after a page reload, by re-selecting the same file)
+- New entries default to private ("仅自己"); the list opens on the private tab
 - In-app viewer for images, PDF, text, audio and video; everything else via share/download
 - Copy images and text files to the clipboard; share any file through the system share sheet (iOS: Copy / Save to Files / other apps)
 - Live updates: other devices see new and deleted items within a second (Server-Sent Events)
 - Content type detection on upload (extension, then file signature) when the client sends a generic type
 - Mobile-first UI that works as an iPhone home-screen web app
 - Delete items together with their stored files
+
+### Drive (网盘)
+- Per-user folder tree next to the clipboard ("剪贴板 | 网盘" switch): upload, new folder, rename, move, delete
+- Search by name across the whole drive (own files, or everything shared), each result showing its folder path
+- Download any folder as a .zip (streamed; images, video and archives are stored uncompressed)
+- Recycle bin (回收站): deleting moves a file or folder there for 30 days; restore puts it back in its folder (or the root if that folder is gone), "彻底删除" / "清空回收站" remove it for good
+- Files up to 2 GB through the same resumable chunked uploads, with an upload queue showing per-file progress, pause / continue / cancel
+- Everything is private by default; a file or folder can be shared with everyone, and a shared folder shares everything inside it, read-only for other users ("共享文件")
+- "存网盘" on any clipboard attachment keeps a copy in the drive (hard link, no extra space) that outlives the clipboard item
+- Drive files live in `DATA_DIR/files/drive/`, so the backup job includes them
 
 ### Authentication and access
 - Username/password login
@@ -79,6 +91,28 @@ curl -H "Authorization: Bearer $TOKEN" https://clipboard.example.com/api/latest
 Every item carries `source` (`web` or `api`); API items also carry `sourceName`, the token's name at upload time, shown as "来自 …" in the web UI.
 
 `PATCH /api/items/{id}` with `{"visibility":"shared"}` or `{"visibility":"private"}` switches an item's visibility; only its author may do so.
+
+Large files can be sent resumably (this is what the web UI does):
+
+```bash
+# 1. start: returns {"id": "...", "offset": 0, ...}
+curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"video.mp4","size":31457280,"mimeType":"video/mp4"}' https://clipboard.example.com/api/uploads
+# 2. send bytes from Upload-Offset onward, in one or more PUTs; a 409 reply carries the server's offset
+curl -H "Authorization: Bearer $TOKEN" -H 'Upload-Offset: 0' -T video.mp4 https://clipboard.example.com/api/uploads/$ID
+# after an interruption, GET /api/uploads/$ID returns the current offset; DELETE abandons the upload
+# 3. attach the finished upload(s) to a new item
+curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"message":"","uploads":["'$ID'"]}' https://clipboard.example.com/api/items
+```
+
+The drive API takes the same finished uploads: `POST /api/drive/files` with `{"parentId":"","uploadId":"..."}`
+(`parentId` empty = drive root). Also `GET /api/drive/list?scope=mine|shared&folder=ID`, `POST /api/drive/folders`
+`{"parentId","name"}`, `PATCH /api/drive/nodes/{id}` with `name`, `parentId` or `visibility`, `DELETE /api/drive/nodes/{id}`
+(to the recycle bin; `?permanent=1` deletes for good), `GET /api/drive/list?scope=trash`, `POST /api/drive/restore` `{"id"}`,
+`DELETE /api/drive/trash` (empty the bin), `GET /api/drive/search?scope=mine|shared&q=...` and `GET /api/drive/zip/{folderId}`.
+
+Partial uploads live in `DATA_DIR/uploads` (not backed up) and are dropped after 24 hours without progress.
 
 `GET /api/events` is a Server-Sent Events stream of `item` events (`{"type":"item.created","id":"..."}`; also `item.updated`, `item.deleted`), filtered to the items the caller may see.
 

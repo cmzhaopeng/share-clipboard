@@ -150,6 +150,28 @@ label > span { display: block; color: var(--muted); margin-bottom: 8px; }
 .pending-strip { display: flex; gap: 10px; overflow-x: auto; padding: 6px 2px 2px; scroll-snap-type: x mandatory; }
 .pending-item { position: relative; flex: 0 0 104px; display: grid; gap: 4px; scroll-snap-align: start; }
 .pending-item img, .pending-item .file-icon { width: 104px; height: 104px; border-radius: 12px; object-fit: cover; }
+.pending-thumb { position: relative; width: 104px; height: 104px; }
+.pending-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: grid;
+  gap: 3px;
+  padding: 6px 8px;
+  border-radius: 0 0 12px 12px;
+  background: rgba(11, 17, 32, 0.78);
+  font-size: 12px;
+  text-align: center;
+}
+.pending-progress.done { color: #86efac; }
+.progress-track { height: 6px; border-radius: 999px; background: var(--border); overflow: hidden; }
+.progress-fill { height: 100%; border-radius: inherit; background: var(--accent); transition: width 0.2s ease; }
+.pending-progress.done .progress-fill { background: #22c55e; }
+.upload-summary { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; align-items: center; }
+.upload-summary-text { grid-column: 1; display: flex; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--muted); }
+.upload-summary .progress-track { grid-column: 1; height: 8px; }
+.upload-summary button { grid-column: 2; grid-row: 1 / span 2; min-height: 36px; padding: 6px 14px; }
 .remove-badge {
   position: absolute;
   top: -6px;
@@ -202,7 +224,7 @@ label > span { display: block; color: var(--muted); margin-bottom: 8px; }
 
 .attachment-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
 .attachment-entry { display: grid; gap: 6px; align-content: start; }
-.attachment-actions { display: flex; gap: 6px; }
+.attachment-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .attachment-actions button { flex: 1 1 0; min-height: 38px; padding: 6px 8px; font-size: 14px; }
 .attachment-tile {
   min-height: 0;
@@ -336,6 +358,63 @@ label > span { display: block; color: var(--muted); margin-bottom: 8px; }
   animation: slide-up 0.15s ease-out;
 }
 
+/* ---------- View switch & drive ---------- */
+.view-switch { margin-bottom: 12px; }
+.view-switch button { min-height: 40px; font-weight: 600; }
+.drive-layout { display: grid; }
+.drive-card { padding: 12px; display: grid; gap: 12px; min-width: 0; transition: border-color 0.15s; }
+.drive-card.dragging { border-color: var(--accent); border-style: dashed; background: rgba(59, 130, 246, 0.06); }
+.drive-breadcrumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 15px; min-width: 0; }
+.drive-crumb { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); min-width: 0; }
+.drive-breadcrumbs .link-button { min-height: 32px; padding: 4px 6px; max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drive-breadcrumbs .link-button:disabled { color: var(--text); font-weight: 600; opacity: 1; cursor: default; }
+.drive-toolbar { display: flex; flex-wrap: wrap; gap: 8px; }
+.drive-toolbar > button { flex: 1 1 auto; }
+.drive-filter {
+  flex: 1 1 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card-2);
+  color: var(--text);
+}
+.drive-list, .drive-uploads { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.drive-row { border: 1px solid var(--border); border-radius: 14px; background: var(--card-2); overflow: hidden; }
+.drive-row-main { display: flex; align-items: center; min-width: 0; }
+.drive-open {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 8px 10px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  border-radius: 0;
+}
+.drive-open.static { cursor: default; }
+.drive-toolbar > a.button { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; }
+.drive-trash-hint { flex: 1 1 100%; }
+.drive-icon { flex: 0 0 auto; width: 44px; height: 44px; border-radius: 10px; object-fit: cover; font-size: 12px; }
+.drive-icon.folder { display: grid; place-items: center; font-size: 26px; background: rgba(245, 158, 11, 0.14); }
+.drive-text { display: grid; gap: 2px; min-width: 0; text-align: left; justify-items: start; }
+.drive-name { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.drive-meta { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.drive-badge { margin-left: 6px; padding: 0 6px; border-radius: 999px; border: 1px solid rgba(34, 197, 94, 0.5); color: #86efac; }
+.drive-more { flex: 0 0 auto; width: 48px; border: 0; border-radius: 0; font-size: 20px; color: var(--muted); }
+.drive-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 10px 10px; align-items: center; }
+.drive-actions > * { flex: 1 1 auto; min-height: 38px; padding: 6px 10px; font-size: 14px; text-align: center; }
+.drive-upload { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--card-2); }
+.drive-upload.error { border-color: rgba(239, 68, 68, 0.5); }
+.drive-upload.paused .progress-fill { background: var(--private); }
+.drive-upload-head { display: grid; gap: 2px; min-width: 0; }
+.drive-upload-error { font-size: 12px; color: #fca5a5; }
+.drive-upload-actions { display: flex; gap: 6px; }
+.drive-upload-actions button { flex: 1 1 0; min-height: 36px; padding: 4px 10px; font-size: 14px; }
+
 /* ---------- Larger screens ---------- */
 @media (min-width: 900px) {
   .page { padding-left: 24px; padding-right: 24px; }
@@ -347,6 +426,9 @@ label > span { display: block; color: var(--muted); margin-bottom: 8px; }
   .sheet-backdrop { align-items: center; }
   .sheet { border-radius: 20px; }
   .attachment-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  .view-switch { max-width: 380px; }
+  .drive-filter { flex: 0 1 260px; margin-left: auto; }
+  .drive-toolbar > button { flex: 0 0 auto; }
 }
 @media (hover: hover) {
   button:hover:not(:disabled), .button:hover { filter: brightness(1.12); }

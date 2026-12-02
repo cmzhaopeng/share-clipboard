@@ -45,6 +45,8 @@ type App struct {
 	db     *sql.DB
 	events *eventHub
 	limit  loginLimiter
+
+	uploadLocks uploadLocks
 }
 
 type loginRequest struct {
@@ -137,6 +139,7 @@ func New(cfg Config) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	application.purgeExpiredDriveTrash()
 	application.routes()
 	return application, nil
 }
@@ -155,6 +158,9 @@ func (a *App) routes() {
 	a.mux.HandleFunc("/api/users/", sessionOnly(a.requireAuth(a.handleUserByUsername)))
 	a.mux.HandleFunc("/api/items", a.requireAuth(a.handleItems))
 	a.mux.HandleFunc("/api/items/", a.requireAuth(a.handleItemByID))
+	a.mux.HandleFunc("/api/uploads", a.requireAuth(a.handleUploads))
+	a.mux.HandleFunc("/api/uploads/", a.requireAuth(a.handleUploads))
+	a.mux.HandleFunc("/api/drive/", a.requireAuth(a.handleDrive))
 	a.mux.HandleFunc("/api/files/", a.requireAuth(a.handleFileDownload))
 	a.mux.HandleFunc("/api/previews/", a.requireAuth(a.handleImagePreview))
 	a.mux.HandleFunc("/api/events", a.handleEvents)
@@ -570,6 +576,11 @@ func (a *App) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	serveAttachment(w, r, attachment, filePath)
+}
+
+// serveAttachment sends a stored file as a download, or inline (?inline=1) for passive types.
+func serveAttachment(w http.ResponseWriter, r *http.Request, attachment Attachment, filePath string) {
 	contentType := "application/octet-stream"
 	disposition := "attachment"
 	if r.URL.Query().Get("inline") == "1" {
@@ -603,7 +614,15 @@ func (a *App) handleImagePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	attachment, filePath, found := a.lookupAttachment(strings.TrimPrefix(r.URL.Path, "/api/previews/"), user)
-	if !found || !isSafePreviewMimeType(attachment.MimeType) {
+	if !found {
+		http.NotFound(w, r)
+		return
+	}
+	servePreview(w, r, attachment, filePath)
+}
+
+func servePreview(w http.ResponseWriter, r *http.Request, attachment Attachment, filePath string) {
+	if !isSafePreviewMimeType(attachment.MimeType) {
 		http.NotFound(w, r)
 		return
 	}
@@ -625,12 +644,15 @@ func (a *App) createItem(ctx context.Context, user authUser, r *http.Request) (_
 	// Browsers send multipart; iOS Shortcuts and scripts may also send JSON or a urlencoded form.
 	var message, rawVisibility string
 	var files []*multipart.FileHeader
+	// uploadIDs reference finished resumable uploads (see uploads.go).
+	var uploadIDs []string
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	switch mediaType {
 	case "application/json":
 		var body struct {
-			Message    string `json:"message"`
-			Visibility string `json:"visibility"`
+			Message    string   `json:"message"`
+			Visibility string   `json:"visibility"`
+			Uploads    []string `json:"uploads"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			if strings.Contains(strings.ToLower(err.Error()), "request body too large") {
@@ -638,7 +660,7 @@ func (a *App) createItem(ctx context.Context, user authUser, r *http.Request) (_
 			}
 			return Item{}, newBadItemRequest("invalid json")
 		}
-		message, rawVisibility = body.Message, body.Visibility
+		message, rawVisibility, uploadIDs = body.Message, body.Visibility, body.Uploads
 	default:
 		if err := r.ParseMultipartForm(maxAttachmentBytes); err != nil && !errors.Is(err, http.ErrNotMultipart) {
 			if strings.Contains(strings.ToLower(err.Error()), "request body too large") {
@@ -650,9 +672,13 @@ func (a *App) createItem(ctx context.Context, user authUser, r *http.Request) (_
 		if r.MultipartForm != nil {
 			files = formFilesLoose(r.MultipartForm.File, "attachments")
 		}
+		uploadIDs = r.Form["uploads"]
 	}
 	message = strings.TrimSpace(message)
-	if message == "" && len(files) == 0 {
+	if len(uploadIDs) > maxActiveUploads {
+		return Item{}, newBadItemRequest("too many uploads")
+	}
+	if message == "" && len(files) == 0 && len(uploadIDs) == 0 {
 		return Item{}, newBadItemRequest("message or attachment is required")
 	}
 	if len(message) > maxMessageLength {
@@ -710,30 +736,20 @@ func (a *App) createItem(ctx context.Context, user authUser, r *http.Request) (_
 			_ = os.Remove(targetPath)
 			return Item{}, errPayloadTooLarge
 		}
-		mimeType := detectMimeType(header.Header.Get("Content-Type"), header.Filename, targetPath)
-		displayName := header.Filename
-		if isHEIC(mimeType, header.Filename) {
-			if jpg, ok := convertHEICToJPEG(targetPath); ok {
-				if info, statErr := os.Stat(jpg); statErr == nil {
-					_ = os.Remove(targetPath)
-					targetPath, storedName, written = jpg, filepath.Base(jpg), info.Size()
-					mimeType, displayName = "image/jpeg", jpegName(header.Filename)
-				} else {
-					_ = os.Remove(jpg)
-				}
-			}
-		}
-		attachment := Attachment{
-			Name:       displayName,
-			StoredName: storedName,
-			Size:       written,
-			MimeType:   mimeType,
-			URL:        "/api/files/" + item.ID + "/" + storedName,
-			PreviewURL: previewURL(item.ID, storedName, mimeType),
-			InlineURL:  inlineURL(item.ID, storedName, mimeType),
-		}
+		attachment, finalPath := finishAttachment(item.ID, targetPath, header.Filename, header.Header.Get("Content-Type"), written)
 		item.Attachments = append(item.Attachments, attachment)
-		cleanupPaths = append(cleanupPaths, targetPath)
+		cleanupPaths = append(cleanupPaths, finalPath)
+	}
+	var claimed []string
+	for _, id := range uploadIDs {
+		record, targetPath, written, err := a.claimUpload(id, user, itemDir)
+		if err != nil {
+			return Item{}, err
+		}
+		attachment, finalPath := finishAttachment(item.ID, targetPath, record.Name, record.MimeType, written)
+		item.Attachments = append(item.Attachments, attachment)
+		cleanupPaths = append(cleanupPaths, finalPath)
+		claimed = append(claimed, record.ID)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -751,11 +767,55 @@ func (a *App) createItem(ctx context.Context, user authUser, r *http.Request) (_
 			return Item{}, err
 		}
 	}
+	for _, id := range claimed {
+		// An upload can back only one item: a concurrent request that already claimed it wins.
+		res, err := tx.ExecContext(ctx, `DELETE FROM uploads WHERE id = ?`, id)
+		if err != nil {
+			_ = tx.Rollback()
+			return Item{}, err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			_ = tx.Rollback()
+			return Item{}, newBadItemRequest("upload already used: " + id)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return Item{}, err
 	}
 	committed = true
+	for _, id := range claimed {
+		_ = os.Remove(a.uploadPartPath(id))
+		a.uploadLocks.forget(id)
+	}
 	return item, nil
+}
+
+// finishAttachment detects the type of a file saved at targetPath inside the item's
+// directory, converts HEIC to JPEG when possible, and describes the result.
+func finishAttachment(itemID, targetPath, fileName, declaredType string, written int64) (Attachment, string) {
+	storedName := filepath.Base(targetPath)
+	mimeType := detectMimeType(declaredType, fileName, targetPath)
+	displayName := fileName
+	if isHEIC(mimeType, fileName) {
+		if jpg, ok := convertHEICToJPEG(targetPath); ok {
+			if info, statErr := os.Stat(jpg); statErr == nil {
+				_ = os.Remove(targetPath)
+				targetPath, storedName, written = jpg, filepath.Base(jpg), info.Size()
+				mimeType, displayName = "image/jpeg", jpegName(fileName)
+			} else {
+				_ = os.Remove(jpg)
+			}
+		}
+	}
+	return Attachment{
+		Name:       displayName,
+		StoredName: storedName,
+		Size:       written,
+		MimeType:   mimeType,
+		URL:        "/api/files/" + itemID + "/" + storedName,
+		PreviewURL: previewURL(itemID, storedName, mimeType),
+		InlineURL:  inlineURL(itemID, storedName, mimeType),
+	}, targetPath
 }
 
 func (a *App) deleteItem(id string, requester authUser) (Item, error) {
@@ -1071,6 +1131,35 @@ func (a *App) initDatabase() error {
 			last_used_at TEXT,
 			FOREIGN KEY(username) REFERENCES users(username) ON DELETE CASCADE
 		);`,
+		`CREATE TABLE IF NOT EXISTS uploads (
+			id TEXT PRIMARY KEY,
+			username TEXT NOT NULL,
+			name TEXT NOT NULL,
+			size INTEGER NOT NULL,
+			mime_type TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		);`,
+		// parent_id '' is the owner's root folder.
+		`CREATE TABLE IF NOT EXISTS drive_nodes (
+			id TEXT PRIMARY KEY,
+			owner TEXT NOT NULL,
+			parent_id TEXT NOT NULL DEFAULT '',
+			kind TEXT NOT NULL,
+			name TEXT NOT NULL,
+			size INTEGER NOT NULL DEFAULT 0,
+			mime_type TEXT NOT NULL DEFAULT '',
+			stored_name TEXT NOT NULL DEFAULT '',
+			visibility TEXT NOT NULL DEFAULT 'private',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			trashed_at TEXT NOT NULL DEFAULT ''
+		);`,
+		// Names are unique per folder among live nodes only, so trashed items do not block new ones.
+		`CREATE UNIQUE INDEX IF NOT EXISTS drive_nodes_name ON drive_nodes(owner, parent_id, name) WHERE trashed_at = '';`,
+		`CREATE INDEX IF NOT EXISTS drive_nodes_parent ON drive_nodes(parent_id);`,
+		`CREATE INDEX IF NOT EXISTS drive_nodes_trash ON drive_nodes(owner, trashed_at);`,
+		`CREATE INDEX IF NOT EXISTS drive_nodes_visibility ON drive_nodes(visibility);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := a.db.Exec(stmt); err != nil {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   changeOwnPassword,
-  createItem,
+  createItemFromUploads,
   deleteItem,
   updateItemVisibility,
   deleteUser,
@@ -10,23 +10,41 @@ import {
   listUsers,
   login,
   logout,
+  saveAttachmentToDrive,
   saveUser,
   type Attachment,
   type Item,
   type UserRecord,
 } from './api';
 import ApiTokensPanel from './ApiTokensPanel';
+import DrivePanel from './DrivePanel';
 import AttachmentViewer, { fileExtension } from './AttachmentViewer';
 import { attachmentKind, copyAttachment, copyKind, shareAttachment, shareLabel } from './fileActions';
 import { formatSize, formatTime } from './format';
+import { discardUpload, findResumableUpload, forgetUpload, isAbortError, uploadFile } from './uploader';
 
 type PendingFile = {
   id: string;
   file: File;
   previewUrl?: string;
+  // Resumable upload state: bytes the server has, and the server-side upload id.
+  uploadId?: string;
+  loaded: number;
+  uploading: boolean;
 };
 
 type Tab = 'shared' | 'private';
+type View = 'clipboard' | 'drive';
+
+const VIEW_KEY = 'shared-clipboard:view';
+
+function savedView(): View {
+  try {
+    return localStorage.getItem(VIEW_KEY) === 'drive' ? 'drive' : 'clipboard';
+  } catch {
+    return 'clipboard';
+  }
+}
 
 const COLLAPSE_CHARS = 280;
 
@@ -46,18 +64,22 @@ function App() {
   const [currentPassword, setCurrentPassword] = useState('');
   const [nextPassword, setNextPassword] = useState('');
   const [message, setMessage] = useState('');
-  const [itemVisibility, setItemVisibility] = useState<'shared' | 'private'>('shared');
+  const [itemVisibility, setItemVisibility] = useState<'shared' | 'private'>('private');
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>('shared');
+  const [tab, setTab] = useState<Tab>('private');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [viewing, setViewing] = useState<Attachment | null>(null);
   const [fileBusy, setFileBusy] = useState<Record<string, boolean>>({});
   const [live, setLive] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [view, setView] = useState<View>(savedView);
+  const [driveReload, setDriveReload] = useState(0);
+  const uploadAbortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingFilesRef = useRef<PendingFile[]>([]);
@@ -114,6 +136,7 @@ function App() {
     };
     source.onerror = () => setLive(false);
     source.addEventListener('item', reload);
+    source.addEventListener('drive', () => setDriveReload((n) => n + 1));
     return () => {
       window.clearTimeout(timer);
       source.close();
@@ -217,18 +240,32 @@ function App() {
   function addFiles(files: FileList | File[]) {
     const incoming = Array.from(files);
     if (incoming.length === 0) return;
-    const mapped = incoming.map((file) => ({
+    const mapped: PendingFile[] = incoming.map((file) => ({
       id: `${file.name}-${file.size}-${crypto.randomUUID()}`,
       file,
       previewUrl: file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined,
+      loaded: 0,
+      uploading: false,
     }));
     setPendingFiles((current) => [...current, ...mapped]);
+    // A file re-selected after an interrupted upload (even across reloads) continues where it stopped.
+    mapped.forEach((entry) => {
+      void findResumableUpload(entry.file).then((status) => {
+        if (status) patchPendingFile(entry.id, { uploadId: status.id, loaded: status.offset });
+      });
+    });
+  }
+
+  function patchPendingFile(id: string, patch: Partial<PendingFile>) {
+    setPendingFiles((current) => current.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry)));
   }
 
   function removePendingFile(id: string) {
+    const target = pendingFiles.find((entry) => entry.id === id);
+    if (target) void discardUpload(target.file, target.uploadId);
     setPendingFiles((current) => {
-      const target = current.find((entry) => entry.id === id);
-      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      const removed = current.find((entry) => entry.id === id);
+      if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
       return current.filter((entry) => entry.id !== id);
     });
   }
@@ -271,19 +308,76 @@ function App() {
       return;
     }
     setBusy(true);
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+    const files = pendingFiles;
     try {
-      const created = await createItem(message, pendingFiles.map((entry) => entry.file), itemVisibility);
-      setItems((current) => [created, ...current]);
+      const uploadIds: string[] = [];
+      if (files.length > 0) setUploading(true);
+      for (const entry of files) {
+        patchPendingFile(entry.id, { uploading: true });
+        try {
+          const uploadId = await uploadFile(entry.file, {
+            uploadId: entry.uploadId,
+            signal: controller.signal,
+            onUploadId: (id) => patchPendingFile(entry.id, { uploadId: id }),
+            onProgress: (loaded) => patchPendingFile(entry.id, { loaded }),
+          });
+          uploadIds.push(uploadId);
+        } finally {
+          patchPendingFile(entry.id, { uploading: false });
+        }
+      }
+      setUploading(false);
+      const created = await createItemFromUploads(message, uploadIds, itemVisibility);
+      setItems((current) => (current.some((item) => item.id === created.id) ? current : [created, ...current]));
       setMessage('');
       setTab(created.visibility === 'private' ? 'private' : 'shared');
-      pendingFiles.forEach((entry) => entry.previewUrl && URL.revokeObjectURL(entry.previewUrl));
+      files.forEach((entry) => {
+        forgetUpload(entry.file);
+        if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+      });
       setPendingFiles([]);
       textareaRef.current?.blur();
       showToast('已发送');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '提交失败');
+      if (isAbortError(err)) {
+        showToast('已暂停，点“继续上传”从断点继续');
+      } else {
+        const reason = err instanceof Error ? err.message : '提交失败';
+        showToast(files.length > 0 ? `${reason}，可点“继续上传”从断点继续` : reason);
+      }
     } finally {
+      uploadAbortRef.current = null;
+      setUploading(false);
       setBusy(false);
+    }
+  }
+
+  function pauseUpload() {
+    uploadAbortRef.current?.abort();
+  }
+
+  function switchView(next: View) {
+    setView(next);
+    try {
+      localStorage.setItem(VIEW_KEY, next);
+    } catch {
+      // only a convenience
+    }
+  }
+
+  async function saveToDrive(itemId: string, attachment: Attachment) {
+    const key = `drive:${attachment.url}`;
+    setFileBusy((current) => ({ ...current, [key]: true }));
+    try {
+      await saveAttachmentToDrive(itemId, attachment.storedName);
+      setDriveReload((n) => n + 1);
+      showToast('已存到“我的网盘”');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '保存失败');
+    } finally {
+      setFileBusy((current) => ({ ...current, [key]: false }));
     }
   }
 
@@ -408,6 +502,10 @@ function App() {
     }
   }
 
+  const totalBytes = pendingFiles.reduce((sum, entry) => sum + entry.file.size, 0);
+  const uploadedBytes = pendingFiles.reduce((sum, entry) => sum + Math.min(entry.loaded, entry.file.size), 0);
+  const totalPercent = totalBytes > 0 ? Math.floor((uploadedBytes / totalBytes) * 100) : 0;
+  const canResume = pendingFiles.some((entry) => entry.loaded > 0);
   const sharedItems = useMemo(() => items.filter((item) => item.visibility === 'shared'), [items]);
   const privateItems = useMemo(() => items.filter((item) => item.visibility === 'private'), [items]);
   const visibleItems = tab === 'shared' ? sharedItems : privateItems;
@@ -448,7 +546,7 @@ function App() {
     );
   }
 
-  function renderAttachment(attachment: Attachment) {
+  function renderAttachment(itemId: string, attachment: Attachment) {
     const kind = attachmentKind(attachment);
     const copyable = copyKind(attachment);
     const sharing = fileBusy[attachment.url];
@@ -471,6 +569,9 @@ function App() {
           )}
           <button type="button" className="secondary" onClick={() => void shareFile(attachment)} disabled={sharing}>
             {sharing ? '准备中…' : shareLabel}
+          </button>
+          <button type="button" className="secondary" onClick={() => void saveToDrive(itemId, attachment)} disabled={fileBusy[`drive:${attachment.url}`]} title="存到我的网盘">
+            存网盘
           </button>
         </div>
       </div>
@@ -503,7 +604,7 @@ function App() {
             )}
           </>
         )}
-        {item.attachments.length > 0 && <div className="attachment-grid">{item.attachments.map(renderAttachment)}</div>}
+        {item.attachments.length > 0 && <div className="attachment-grid">{item.attachments.map((attachment) => renderAttachment(item.id, attachment))}</div>}
         <div className="item-actions">
           {item.message && (
             <button type="button" className="secondary" onClick={() => void copyMessage(item)}>
@@ -540,7 +641,13 @@ function App() {
           </span>
         </div>
         <div className="topbar-actions">
-          <button type="button" className="secondary icon-button" onClick={() => void refreshItems()} disabled={refreshing} aria-label="刷新">
+          <button
+            type="button"
+            className="secondary icon-button"
+            onClick={() => (view === 'drive' ? setDriveReload((n) => n + 1) : void refreshItems())}
+            disabled={refreshing}
+            aria-label="刷新"
+          >
             <span className={refreshing ? 'spin' : ''}>↻</span>
           </button>
           <button type="button" className="secondary icon-button" onClick={() => setSettingsOpen(true)} aria-label="设置">
@@ -549,6 +656,20 @@ function App() {
         </div>
       </header>
 
+      <nav className="segmented view-switch" aria-label="功能">
+        <button type="button" className={view === 'clipboard' ? 'active' : ''} aria-current={view === 'clipboard' ? 'page' : undefined} onClick={() => switchView('clipboard')}>
+          剪贴板
+        </button>
+        <button type="button" className={view === 'drive' ? 'active' : ''} aria-current={view === 'drive' ? 'page' : undefined} onClick={() => switchView('drive')}>
+          网盘
+        </button>
+      </nav>
+
+      {view === 'drive' ? (
+        <main className="drive-layout">
+          <DrivePanel currentUser={currentUser} reloadKey={driveReload} onToast={showToast} onOpenFile={setViewing} />
+        </main>
+      ) : (
       <main className="layout">
         <section className="card composer-card">
           <form onSubmit={submitItem} className="stack gap-12">
@@ -592,37 +713,69 @@ function App() {
             </div>
             {pendingFiles.length > 0 && (
               <div className="pending-strip">
-                {pendingFiles.map((entry) => (
-                  <div key={entry.id} className="pending-item">
-                    {entry.previewUrl ? <img src={entry.previewUrl} alt={entry.file.name} /> : <div className="file-icon">{fileExtension(entry.file.name)}</div>}
-                    <span className="attachment-name">{entry.file.name}</span>
-                    <span className="attachment-size">{formatSize(entry.file.size)}</span>
-                    <button type="button" className="remove-badge" onClick={() => removePendingFile(entry.id)} aria-label={`移除 ${entry.file.name}`}>×</button>
-                  </div>
-                ))}
+                {pendingFiles.map((entry) => {
+                  const percent = entry.file.size > 0 ? Math.floor((entry.loaded / entry.file.size) * 100) : entry.loaded > 0 ? 100 : 0;
+                  const started = entry.loaded > 0 || entry.uploading;
+                  return (
+                    <div key={entry.id} className="pending-item">
+                      <div className="pending-thumb">
+                        {entry.previewUrl ? <img src={entry.previewUrl} alt={entry.file.name} /> : <div className="file-icon">{fileExtension(entry.file.name)}</div>}
+                        {started && (
+                          <div className={`pending-progress${percent >= 100 ? ' done' : ''}`}>
+                            <div className="progress-track"><div className="progress-fill" style={{ width: `${percent}%` }} /></div>
+                            <span>{percent >= 100 ? '已上传' : `${percent}%`}</span>
+                          </div>
+                        )}
+                      </div>
+                      <span className="attachment-name">{entry.file.name}</span>
+                      <span className="attachment-size">
+                        {started && percent < 100 ? `${formatSize(entry.loaded)} / ${formatSize(entry.file.size)}` : formatSize(entry.file.size)}
+                      </span>
+                      <button type="button" className="remove-badge" onClick={() => removePendingFile(entry.id)} disabled={busy} aria-label={`移除 ${entry.file.name}`}>×</button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {pendingFiles.length > 0 && (uploading || uploadedBytes > 0) && (
+              <div className="upload-summary" role="status" aria-live="polite">
+                <div className="upload-summary-text">
+                  <span>
+                    {uploading ? '上传中' : uploadedBytes < totalBytes ? '已暂停，可续传' : '已上传'} {formatSize(uploadedBytes)} / {formatSize(totalBytes)}
+                  </span>
+                  <span>{totalPercent}%</span>
+                </div>
+                <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={totalPercent}>
+                  <div className="progress-fill" style={{ width: `${totalPercent}%` }} />
+                </div>
+                {uploading && (
+                  <button type="button" className="secondary" onClick={pauseUpload}>暂停</button>
+                )}
               </div>
             )}
             <div className="composer-footer">
               <div className="segmented" role="group" aria-label="可见范围">
-                <button type="button" className={itemVisibility === 'shared' ? 'active' : ''} onClick={() => setItemVisibility('shared')}>
-                  所有人
-                </button>
                 <button type="button" className={itemVisibility === 'private' ? 'active' : ''} onClick={() => setItemVisibility('private')}>
                   仅自己
                 </button>
+                <button type="button" className={itemVisibility === 'shared' ? 'active' : ''} onClick={() => setItemVisibility('shared')}>
+                  所有人
+                </button>
               </div>
-              <button type="submit" className="send-button" disabled={busy}>{busy ? '发送中…' : '发送'}</button>
+              <button type="submit" className="send-button" disabled={busy}>
+                {busy ? (uploading ? `上传中 ${totalPercent}%` : '发送中…') : canResume ? '继续上传' : '发送'}
+              </button>
             </div>
           </form>
         </section>
 
         <section className="list-section">
           <div className="segmented tabs" role="tablist">
-            <button type="button" role="tab" aria-selected={tab === 'shared'} className={tab === 'shared' ? 'active' : ''} onClick={() => setTab('shared')}>
-              所有人可见 <span className="count">{sharedItems.length}</span>
-            </button>
             <button type="button" role="tab" aria-selected={tab === 'private'} className={tab === 'private' ? 'active' : ''} onClick={() => setTab('private')}>
               {isAdmin ? '用户独享' : '仅自己'} <span className="count">{privateItems.length}</span>
+            </button>
+            <button type="button" role="tab" aria-selected={tab === 'shared'} className={tab === 'shared' ? 'active' : ''} onClick={() => setTab('shared')}>
+              所有人可见 <span className="count">{sharedItems.length}</span>
             </button>
           </div>
           {visibleItems.length === 0 ? (
@@ -632,6 +785,7 @@ function App() {
           )}
         </section>
       </main>
+      )}
 
       {settingsOpen && (
         <div className="sheet-backdrop" onClick={() => setSettingsOpen(false)}>

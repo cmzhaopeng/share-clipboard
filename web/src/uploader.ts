@@ -1,0 +1,242 @@
+// Resumable chunked uploads against /api/uploads (see internal/app/uploads.go).
+// Each file is sent in CHUNK_SIZE pieces; after a network error the client asks the
+// server how many bytes it has and continues from there. The upload id is remembered in
+// localStorage per file (name + size + mtime), so re-selecting the same file after a
+// page reload resumes too.
+
+export const CHUNK_SIZE = 2 * 1024 * 1024;
+const MAX_RETRIES = 6;
+const CHUNK_TIMEOUT_MS = 120_000;
+
+export type UploadStatus = {
+  id: string;
+  name: string;
+  size: number;
+  mimeType: string;
+  offset: number;
+  complete: boolean;
+};
+
+export class UploadHttpError extends Error {
+  constructor(message: string, readonly status: number, readonly offset?: number) {
+    super(message);
+  }
+}
+
+function resumeKey(file: File): string {
+  return `upload-resume:${file.name}:${file.size}:${file.lastModified}`;
+}
+
+function rememberUpload(file: File, id: string) {
+  try {
+    localStorage.setItem(resumeKey(file), id);
+  } catch {
+    // resume after reload is a convenience; ignore storage failures
+  }
+}
+
+function rememberedUpload(file: File): string | null {
+  try {
+    return localStorage.getItem(resumeKey(file));
+  } catch {
+    return null;
+  }
+}
+
+export function forgetUpload(file: File) {
+  try {
+    localStorage.removeItem(resumeKey(file));
+  } catch {
+    // ignore
+  }
+}
+
+async function errorFrom(response: Response): Promise<UploadHttpError> {
+  let message = `请求失败：${response.status}`;
+  let offset: number | undefined;
+  try {
+    const data = await response.json();
+    if (typeof data?.error === 'string') message = data.error;
+    if (typeof data?.offset === 'number') offset = data.offset;
+  } catch {
+    // ignore
+  }
+  return new UploadHttpError(message, response.status, offset);
+}
+
+async function startUpload(file: File): Promise<UploadStatus> {
+  const response = await fetch('/api/uploads', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: file.name, size: file.size, mimeType: file.type }),
+  });
+  if (!response.ok) throw await errorFrom(response);
+  return (await response.json()) as UploadStatus;
+}
+
+async function getUpload(id: string): Promise<UploadStatus | null> {
+  const response = await fetch(`/api/uploads/${encodeURIComponent(id)}`, { credentials: 'include' });
+  if (response.status === 404) return null;
+  if (!response.ok) throw await errorFrom(response);
+  return (await response.json()) as UploadStatus;
+}
+
+// discardUpload drops a partial upload on the server (best effort) and forgets it locally.
+export async function discardUpload(file: File, id?: string) {
+  forgetUpload(file);
+  if (!id) return;
+  try {
+    await fetch(`/api/uploads/${encodeURIComponent(id)}`, { method: 'DELETE', credentials: 'include' });
+  } catch {
+    // the server expires abandoned uploads on its own
+  }
+}
+
+// findResumableUpload returns the server-side progress of an earlier upload of this file, if any.
+export async function findResumableUpload(file: File): Promise<UploadStatus | null> {
+  const id = rememberedUpload(file);
+  if (!id) return null;
+  try {
+    const status = await getUpload(id);
+    if (!status || status.size !== file.size) {
+      forgetUpload(file);
+      return null;
+    }
+    return status;
+  } catch {
+    return null;
+  }
+}
+
+function abortError(): DOMException {
+  return new DOMException('上传已暂停', 'AbortError');
+}
+
+export function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError';
+}
+
+// XHR rather than fetch: only XHR reports upload progress.
+function putChunk(id: string, offset: number, chunk: Blob, onProgress: (sent: number) => void, signal: AbortSignal): Promise<UploadStatus> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(abortError());
+      return;
+    }
+    const xhr = new XMLHttpRequest();
+    const onAbort = () => xhr.abort();
+    signal.addEventListener('abort', onAbort, { once: true });
+    const done = () => signal.removeEventListener('abort', onAbort);
+    xhr.open('PUT', `/api/uploads/${encodeURIComponent(id)}`);
+    xhr.withCredentials = true;
+    xhr.timeout = CHUNK_TIMEOUT_MS;
+    xhr.setRequestHeader('Upload-Offset', String(offset));
+    xhr.setRequestHeader('Content-Type', 'application/offset+octet-stream');
+    xhr.upload.onprogress = (event) => onProgress(event.loaded);
+    xhr.onload = () => {
+      done();
+      let data: { error?: string; offset?: number } & Partial<UploadStatus> = {};
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        // ignore
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data as UploadStatus);
+      } else {
+        reject(new UploadHttpError(data.error || `请求失败：${xhr.status}`, xhr.status, typeof data.offset === 'number' ? data.offset : undefined));
+      }
+    };
+    xhr.onerror = () => {
+      done();
+      reject(new Error('网络连接中断'));
+    };
+    xhr.ontimeout = () => {
+      done();
+      reject(new Error('上传超时'));
+    };
+    xhr.onabort = () => {
+      done();
+      reject(abortError());
+    };
+    xhr.send(chunk);
+  });
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(abortError());
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(abortError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function retryable(err: unknown): boolean {
+  if (!(err instanceof UploadHttpError)) return true; // network error or timeout
+  return err.status >= 500 || err.status === 408 || err.status === 429;
+}
+
+type UploadOptions = {
+  uploadId?: string;
+  signal: AbortSignal;
+  onUploadId?: (id: string) => void;
+  onProgress?: (loaded: number) => void;
+};
+
+// uploadFile sends file to the server, resuming uploadId when it still exists, and
+// returns the id of the finished upload. Transient failures are retried with backoff.
+export async function uploadFile(file: File, { uploadId, signal, onUploadId, onProgress }: UploadOptions): Promise<string> {
+  let status = uploadId ? await getUpload(uploadId) : null;
+  if (!status) {
+    status = await startUpload(file);
+    rememberUpload(file, status.id);
+  }
+  const id = status.id;
+  onUploadId?.(id);
+  let offset = status.offset;
+  onProgress?.(offset);
+  let failures = 0;
+  while (offset < file.size) {
+    if (signal.aborted) throw abortError();
+    const chunk = file.slice(offset, Math.min(file.size, offset + CHUNK_SIZE));
+    const base = offset;
+    try {
+      const result = await putChunk(id, base, chunk, (sent) => onProgress?.(base + sent), signal);
+      offset = result.offset;
+      failures = 0;
+      onProgress?.(offset);
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+      if (err instanceof UploadHttpError && err.status === 409 && err.offset !== undefined) {
+        // The server has a different byte count (e.g. a reply got lost): continue from its offset.
+        offset = err.offset;
+        onProgress?.(offset);
+        if (++failures > MAX_RETRIES) throw err;
+        continue;
+      }
+      if (!retryable(err) || ++failures > MAX_RETRIES) throw err;
+      await sleep(Math.min(16_000, 1000 * 2 ** (failures - 1)), signal);
+      try {
+        const current = await getUpload(id);
+        if (!current) throw new UploadHttpError('上传已过期，请重新发送', 404);
+        offset = current.offset;
+        onProgress?.(offset);
+      } catch (statusErr) {
+        if (statusErr instanceof UploadHttpError && statusErr.status === 404) throw statusErr;
+        // still offline: keep the offset; the next PUT corrects it via 409 if needed
+      }
+    }
+  }
+  return id;
+}

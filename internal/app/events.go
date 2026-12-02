@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -11,8 +12,8 @@ import (
 const eventHeartbeat = 25 * time.Second
 
 type itemEvent struct {
-	Type string `json:"type"` // "item.created", "item.updated" or "item.deleted"
-	ID   string `json:"id"`
+	Type string `json:"type"` // "item.created", "item.updated", "item.deleted" or "drive.changed"
+	ID   string `json:"id,omitempty"`
 }
 
 type subscriber struct {
@@ -66,6 +67,21 @@ func (h *eventHub) publishChange(eventType string, before, after Item) {
 	}
 }
 
+// publishDrive tells clients to reload the drive view: only owner's sessions, or everyone when owner is "".
+func (h *eventHub) publishDrive(owner string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for s := range h.subs {
+		if owner != "" && s.user.Username != owner {
+			continue
+		}
+		select {
+		case s.ch <- itemEvent{Type: "drive.changed"}:
+		default:
+		}
+	}
+}
+
 func (a *App) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		methodNotAllowed(w, http.MethodGet)
@@ -97,7 +113,11 @@ func (a *App) handleEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		case ev := <-sub.ch:
 			payload, _ := json.Marshal(ev)
-			if _, err := fmt.Fprintf(w, "event: item\ndata: %s\n\n", payload); err != nil || rc.Flush() != nil {
+			name := "item"
+			if strings.HasPrefix(ev.Type, "drive.") {
+				name = "drive"
+			}
+			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, payload); err != nil || rc.Flush() != nil {
 				return
 			}
 		case <-heartbeat.C:
