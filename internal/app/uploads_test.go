@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func uploadDo(t *testing.T, client *http.Client, method, rawURL string, offset int64, contentType string, body io.Reader) (int, uploadStatus, string) {
@@ -146,5 +147,80 @@ func TestUploadsArePrivateToTheirOwnerAndSizeLimited(t *testing.T) {
 	}
 	if code, _, _ := uploadDo(t, admin, http.MethodPut, server.URL+"/api/uploads/"+up.ID, -1, "", strings.NewReader("x")); code != http.StatusBadRequest {
 		t.Fatalf("missing offset status=%d, want 400", code)
+	}
+}
+
+// One item can carry more files than the cap on uploads still in progress: finished
+// uploads waiting to be sent don't count against it.
+func TestManyFinishedUploadsInOneItem(t *testing.T) {
+	_, server, _ := newTestServer(t)
+	client := loggedInClient(t, server.URL, "tester", "secret-pass")
+	n := maxIncompleteUploads + 5
+	ids := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		up := startTestUpload(t, client, server.URL, "photo"+strconv.Itoa(i)+".txt", 3)
+		if code, _, raw := uploadDo(t, client, http.MethodPut, server.URL+"/api/uploads/"+up.ID, 0, "", strings.NewReader("abc")); code != http.StatusOK {
+			t.Fatalf("upload %d status=%d body=%s", i, code, raw)
+		}
+		ids = append(ids, strconv.Quote(up.ID))
+	}
+	code, _, raw := uploadDo(t, client, http.MethodPost, server.URL+"/api/items", -1, "application/json", strings.NewReader(`{"uploads":[`+strings.Join(ids, ",")+`]}`))
+	if code != http.StatusCreated {
+		t.Fatalf("create item with %d files status=%d body=%s", n, code, raw)
+	}
+	var item Item
+	_ = json.Unmarshal([]byte(raw), &item)
+	if len(item.Attachments) != n {
+		t.Fatalf("attachments = %d, want %d", len(item.Attachments), n)
+	}
+}
+
+func TestUploadsStillReceivingAreCapped(t *testing.T) {
+	_, server, _ := newTestServer(t)
+	client := loggedInClient(t, server.URL, "tester", "secret-pass")
+	for i := 0; i < maxIncompleteUploads; i++ {
+		startTestUpload(t, client, server.URL, "part"+strconv.Itoa(i)+".bin", 10)
+	}
+	body := `{"name":"one-more.bin","size":10}`
+	code, _, raw := uploadDo(t, client, http.MethodPost, server.URL+"/api/uploads", -1, "application/json", strings.NewReader(body))
+	if code != http.StatusTooManyRequests || !strings.Contains(raw, "too many unfinished uploads") {
+		t.Fatalf("upload past the in-progress cap status=%d body=%s", code, raw)
+	}
+}
+
+func TestItemFileCap(t *testing.T) {
+	_, server, _ := newTestServer(t)
+	client := loggedInClient(t, server.URL, "tester", "secret-pass")
+	ids := make([]string, maxItemUploads+1)
+	for i := range ids {
+		ids[i] = strconv.Quote(strings.Repeat("a", 32))
+	}
+	code, _, raw := uploadDo(t, client, http.MethodPost, server.URL+"/api/items", -1, "application/json", strings.NewReader(`{"uploads":[`+strings.Join(ids, ",")+`]}`))
+	if code != http.StatusBadRequest || !strings.Contains(raw, "too many files") {
+		t.Fatalf("item over the file cap status=%d body=%s", code, raw)
+	}
+}
+
+// An upload abandoned long ago gives way to a new one instead of blocking uploads for a day.
+func TestIdleUploadIsReclaimedWhenCapIsReached(t *testing.T) {
+	application, server, dataDir := newTestServer(t)
+	client := loggedInClient(t, server.URL, "tester", "secret-pass")
+	var first uploadStatus
+	for i := 0; i < maxIncompleteUploads; i++ {
+		up := startTestUpload(t, client, server.URL, "part"+strconv.Itoa(i)+".bin", 10)
+		if i == 0 {
+			first = up
+		}
+	}
+	old := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
+	if _, err := application.db.Exec(`UPDATE uploads SET updated_at = ? WHERE id = ?`, old, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	startTestUpload(t, client, server.URL, "new.bin", 10)
+	if code, _, _ := uploadDo(t, client, http.MethodGet, server.URL+"/api/uploads/"+first.ID, -1, "", nil); code != http.StatusNotFound {
+		t.Fatalf("idle upload still there: status=%d", code)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "uploads", first.ID+".part")); !os.IsNotExist(err) {
+		t.Fatalf("idle upload's part file still present: %v", err)
 	}
 }

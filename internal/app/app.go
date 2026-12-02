@@ -683,8 +683,8 @@ func (a *App) createItem(ctx context.Context, user authUser, r *http.Request) (_
 		uploadIDs = r.Form["uploads"]
 	}
 	message = strings.TrimSpace(message)
-	if len(uploadIDs) > maxActiveUploads {
-		return Item{}, newBadItemRequest("too many uploads")
+	if len(uploadIDs) > maxItemUploads {
+		return Item{}, newBadItemRequest(fmt.Sprintf("too many files; at most %d per item", maxItemUploads))
 	}
 	if message == "" && len(files) == 0 && len(uploadIDs) == 0 {
 		return Item{}, newBadItemRequest("message or attachment is required")

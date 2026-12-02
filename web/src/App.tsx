@@ -23,7 +23,7 @@ import AttachmentViewer, { fileExtension } from './AttachmentViewer';
 import { attachmentKind, copyAttachment, copyKind, shareAttachment, shareLabel } from './fileActions';
 import { formatSize, formatTime } from './format';
 import { newerBuildAvailable } from './version';
-import { discardUpload, findResumableUpload, forgetUpload, isAbortError, uploadFile } from './uploader';
+import { MAX_ITEM_FILES, discardUpload, findResumableUpload, forgetUpload, isAbortError, sendErrorText, uploadFile } from './uploader';
 
 type PendingFile = {
   id: string;
@@ -68,6 +68,8 @@ function App() {
   const [message, setMessage] = useState('');
   const [itemVisibility, setItemVisibility] = useState<'shared' | 'private'>('private');
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
+  // Why the last send failed when pressing the button again cannot help (cleared when the files change).
+  const [sendBlocked, setSendBlocked] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -251,8 +253,15 @@ function App() {
   }
 
   function addFiles(files: FileList | File[]) {
-    const incoming = Array.from(files);
+    let incoming = Array.from(files);
     if (incoming.length === 0) return;
+    const room = MAX_ITEM_FILES - pendingFilesRef.current.length;
+    if (incoming.length > room) {
+      showToast(room > 0 ? `一条最多带 ${MAX_ITEM_FILES} 个文件，多出的 ${incoming.length - room} 个没有加入` : `一条最多带 ${MAX_ITEM_FILES} 个文件，请先发送`);
+      incoming = incoming.slice(0, Math.max(0, room));
+      if (incoming.length === 0) return;
+    }
+    setSendBlocked(null);
     const mapped: PendingFile[] = incoming.map((file) => ({
       id: `${file.name}-${file.size}-${crypto.randomUUID()}`,
       file,
@@ -274,6 +283,7 @@ function App() {
   }
 
   function removePendingFile(id: string) {
+    setSendBlocked(null);
     const target = pendingFiles.find((entry) => entry.id === id);
     if (target) void discardUpload(target.file, target.uploadId);
     setPendingFiles((current) => {
@@ -281,6 +291,15 @@ function App() {
       if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
       return current.filter((entry) => entry.id !== id);
     });
+  }
+
+  function removeAllPendingFiles() {
+    setSendBlocked(null);
+    pendingFiles.forEach((entry) => {
+      void discardUpload(entry.file, entry.uploadId);
+      if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+    });
+    setPendingFiles([]);
   }
 
   // "粘贴" button: on iPhone there is no Ctrl+V, and long-press → paste into a textarea
@@ -321,6 +340,7 @@ function App() {
       return;
     }
     setBusy(true);
+    setSendBlocked(null);
     const controller = new AbortController();
     uploadAbortRef.current = controller;
     const files = pendingFiles;
@@ -357,8 +377,9 @@ function App() {
       if (isAbortError(err)) {
         showToast('已暂停，点“继续上传”从断点继续');
       } else {
-        const reason = err instanceof Error ? err.message : '提交失败';
-        showToast(files.length > 0 ? `${reason}，可点“继续上传”从断点继续` : reason);
+        const { text, retry } = sendErrorText(err);
+        if (!retry) setSendBlocked(text);
+        showToast(retry && files.length > 0 ? `${text}，可点“继续上传”从断点继续` : text);
       }
     } finally {
       uploadAbortRef.current = null;
@@ -725,6 +746,16 @@ function App() {
               <span className="hint drop-hint">也可拖拽文件到这里</span>
             </div>
             {pendingFiles.length > 0 && (
+              <div className="pending-head">
+                <span>
+                  已选 {pendingFiles.length} 个文件 · {formatSize(totalBytes)}
+                </span>
+                <button type="button" className="link-button" onClick={removeAllPendingFiles} disabled={busy}>
+                  全部移除
+                </button>
+              </div>
+            )}
+            {pendingFiles.length > 0 && (
               <div className="pending-strip">
                 {pendingFiles.map((entry) => {
                   const percent = entry.file.size > 0 ? Math.floor((entry.loaded / entry.file.size) * 100) : entry.loaded > 0 ? 100 : 0;
@@ -750,11 +781,17 @@ function App() {
                 })}
               </div>
             )}
-            {pendingFiles.length > 0 && (uploading || uploadedBytes > 0) && (
+            {pendingFiles.length > 0 && (uploading || busy || uploadedBytes > 0 || sendBlocked) && (
               <div className="upload-summary" role="status" aria-live="polite">
                 <div className="upload-summary-text">
                   <span>
-                    {uploading ? '上传中' : uploadedBytes < totalBytes ? '已暂停，可续传' : '已上传'} {formatSize(uploadedBytes)} / {formatSize(totalBytes)}
+                    {uploading
+                      ? `上传中 ${formatSize(uploadedBytes)} / ${formatSize(totalBytes)}`
+                      : busy
+                        ? '上传完成，正在发送…（照片多时要等一会）'
+                        : uploadedBytes < totalBytes
+                          ? `${sendBlocked ? '未发送' : '已暂停，可续传'} ${formatSize(uploadedBytes)} / ${formatSize(totalBytes)}`
+                          : `已上传 ${formatSize(uploadedBytes)}`}
                   </span>
                   <span>{totalPercent}%</span>
                 </div>
@@ -764,6 +801,7 @@ function App() {
                 {uploading && (
                   <button type="button" className="secondary" onClick={pauseUpload}>暂停</button>
                 )}
+                {sendBlocked && !busy && <p className="upload-error">{sendBlocked}</p>}
               </div>
             )}
             <div className="composer-footer">
@@ -775,8 +813,8 @@ function App() {
                   所有人
                 </button>
               </div>
-              <button type="submit" className="send-button" disabled={busy}>
-                {busy ? (uploading ? `上传中 ${totalPercent}%` : '发送中…') : canResume ? '继续上传' : '发送'}
+              <button type="submit" className="send-button" disabled={busy || sendBlocked !== null}>
+                {busy ? (uploading ? `上传中 ${totalPercent}%` : '发送中…') : sendBlocked ? '无法发送' : canResume ? '继续上传' : '发送'}
               </button>
             </div>
           </form>

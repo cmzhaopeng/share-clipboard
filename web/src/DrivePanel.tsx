@@ -17,7 +17,7 @@ import {
 import { fileExtension } from './AttachmentViewer';
 import { attachmentKind } from './fileActions';
 import { formatSize, formatTime } from './format';
-import { discardUpload, findResumableUpload, forgetUpload, isAbortError, uploadFile } from './uploader';
+import { discardUpload, findResumableUpload, forgetUpload, isAbortError, sendErrorText, uploadFile } from './uploader';
 
 type UploadTask = {
   id: string;
@@ -192,7 +192,7 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
       if (isAbortError(err)) {
         patchUpload(task.id, { state: 'paused' });
       } else {
-        patchUpload(task.id, { state: 'error', error: err instanceof Error ? err.message : '上传失败' });
+        patchUpload(task.id, { state: 'error', error: sendErrorText(err).text });
       }
     } finally {
       delete controllers.current[task.id];

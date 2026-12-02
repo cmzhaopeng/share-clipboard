@@ -31,8 +31,16 @@ import (
 const (
 	uploadExpiry          = 24 * time.Hour
 	uploadChunkReadWindow = 2 * time.Minute
-	maxActiveUploads      = 20
-	maxUploadNameBytes    = 255
+	// A finished upload waits until the item that references it is sent, so one item with
+	// many files keeps that many uploads open. Only uploads still receiving bytes are
+	// tightly capped; the total just keeps a forgotten pile from growing without bound.
+	maxItemUploads       = 100
+	maxIncompleteUploads = 20
+	maxPendingUploads    = 150
+	// When the in-progress cap is reached, an upload with no progress for this long is
+	// given up to make room (e.g. a send abandoned after the connection dropped).
+	uploadIdleReclaim = 10 * time.Minute
+	maxUploadNameBytes   = 255
 	// Resumable uploads stream to disk chunk by chunk, so they allow far larger files than
 	// a single multipart request (maxAttachmentBytes).
 	maxUploadBytes = 2 << 30
@@ -184,13 +192,16 @@ func (a *App) startUpload(w http.ResponseWriter, r *http.Request, user authUser)
 		return
 	}
 	a.expireStaleUploads()
-	var active int
-	if err := a.db.QueryRow(`SELECT COUNT(*) FROM uploads WHERE username = ?`, user.Username).Scan(&active); err != nil {
+	pending, incomplete, err := a.countUploads(user.Username)
+	if err == nil && incomplete >= maxIncompleteUploads && a.reclaimIdleUpload(user.Username) {
+		pending, incomplete, err = a.countUploads(user.Username)
+	}
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "start upload failed"})
 		return
 	}
-	if active >= maxActiveUploads {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many unfinished uploads; send or remove some first"})
+	if incomplete >= maxIncompleteUploads || pending >= maxPendingUploads {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too many unfinished uploads; send or remove some first", "pending": pending, "limit": maxPendingUploads})
 		return
 	}
 	if err := os.MkdirAll(a.uploadsDir(), 0o700); err != nil {
@@ -291,6 +302,84 @@ func (a *App) uploadStatusOf(record uploadRecord) (uploadStatus, error) {
 		return uploadStatus{}, err
 	}
 	return uploadStatus{ID: record.ID, Name: record.Name, Size: record.Size, MimeType: record.MimeType, Offset: info.Size(), Complete: info.Size() == record.Size}, nil
+}
+
+// countUploads returns how many uploads the user has not attached to an item yet, and
+// how many of those are still missing bytes.
+func (a *App) countUploads(username string) (pending, incomplete int, err error) {
+	a.mu.RLock()
+	rows, err := a.db.Query(`SELECT id, size FROM uploads WHERE username = ?`, username)
+	if err != nil {
+		a.mu.RUnlock()
+		return 0, 0, err
+	}
+	type row struct {
+		id   string
+		size int64
+	}
+	var list []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.size); err != nil {
+			rows.Close()
+			a.mu.RUnlock()
+			return 0, 0, err
+		}
+		list = append(list, r)
+	}
+	err = rows.Err()
+	rows.Close()
+	a.mu.RUnlock()
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, r := range list {
+		pending++
+		if info, err := os.Stat(a.uploadPartPath(r.id)); err != nil || info.Size() < r.size {
+			incomplete++
+		}
+	}
+	return pending, incomplete, nil
+}
+
+// reclaimIdleUpload removes the user's longest-idle unfinished upload if it has made no
+// progress for uploadIdleReclaim, and reports whether it removed one.
+func (a *App) reclaimIdleUpload(username string) bool {
+	cutoff := time.Now().UTC().Add(-uploadIdleReclaim).Format(time.RFC3339Nano)
+	a.mu.RLock()
+	rows, err := a.db.Query(`SELECT id, size FROM uploads WHERE username = ? AND updated_at < ? ORDER BY updated_at`, username, cutoff)
+	if err != nil {
+		a.mu.RUnlock()
+		return false
+	}
+	var victim string
+	for rows.Next() {
+		var id string
+		var size int64
+		if rows.Scan(&id, &size) != nil {
+			continue
+		}
+		if info, err := os.Stat(a.uploadPartPath(id)); err != nil || info.Size() < size {
+			victim = id
+			break
+		}
+	}
+	rows.Close()
+	a.mu.RUnlock()
+	if victim == "" {
+		return false
+	}
+	lock := a.uploadLocks.get(victim)
+	lock.Lock()
+	err = a.removeUpload(victim)
+	lock.Unlock()
+	a.uploadLocks.forget(victim)
+	if err != nil {
+		log.Printf("reclaim idle upload %s: %v", victim, err)
+		return false
+	}
+	log.Printf("reclaimed idle upload %s of %s to make room", victim, username)
+	return true
 }
 
 func (a *App) removeUpload(id string) error {

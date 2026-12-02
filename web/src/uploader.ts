@@ -5,6 +5,8 @@
 // page reload resumes too.
 
 export const CHUNK_SIZE = 2 * 1024 * 1024;
+// Files one clipboard item can carry; matches maxItemUploads in internal/app/uploads.go.
+export const MAX_ITEM_FILES = 100;
 const MAX_RETRIES = 6;
 const CHUNK_TIMEOUT_MS = 120_000;
 
@@ -239,4 +241,21 @@ export async function uploadFile(file: File, { uploadId, signal, onUploadId, onP
     }
   }
   return id;
+}
+
+// sendErrorText explains why sending failed, and whether pressing the button again can help
+// (a dropped connection or an expired upload can; a refused file or request cannot).
+export function sendErrorText(err: unknown): { text: string; retry: boolean } {
+  if (!(err instanceof UploadHttpError)) {
+    return { text: err instanceof Error ? err.message : '发送失败', retry: true };
+  }
+  const raw = err.message;
+  if (raw.startsWith('too many unfinished uploads')) {
+    return { text: '服务器上还有太多没传完的文件，请移除一些后再试（中断超过 10 分钟的会自动让出位置）', retry: false };
+  }
+  if (raw.startsWith('too many files')) return { text: `一条最多带 ${MAX_ITEM_FILES} 个文件，请移除一些后再发送`, retry: false };
+  if (raw.startsWith('file exceeds')) return { text: '有文件超过 2GB，请移除后再发送', retry: false };
+  if (err.status === 404) return { text: '上传已过期，再点一次会重新上传', retry: true };
+  if (err.status >= 500 || err.status === 408) return { text: `${raw}，可以再试一次`, retry: true };
+  return { text: raw, retry: false };
 }
