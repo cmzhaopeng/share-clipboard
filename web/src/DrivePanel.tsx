@@ -5,6 +5,7 @@ import {
   deleteDriveNode,
   driveZipUrl,
   emptyDriveTrash,
+  ensureDriveFolder,
   listDrive,
   restoreDriveNode,
   searchDrive,
@@ -15,7 +16,8 @@ import {
   type DriveScope,
 } from './api';
 import { fileExtension } from './AttachmentViewer';
-import { attachmentKind } from './fileActions';
+import { pickedFromDrop, pickedFromFolderInput, supportsFolderPicker, type Picked, type PickedFile } from './dropFiles';
+import { attachmentKind, isIOS } from './fileActions';
 import { formatSize, formatTime } from './format';
 import { PHOTO_ACCEPT, discardUpload, findResumableUpload, forgetUpload, isAbortError, sendErrorText, uploadFile } from './uploader';
 import { notePickerOpened } from './version';
@@ -24,6 +26,8 @@ type UploadTask = {
   id: string;
   file: File;
   parentId: string;
+  // Subfolder path below parentId for files from an uploaded folder ("" otherwise).
+  dir: string;
   uploadId?: string;
   loaded: number;
   state: 'queued' | 'uploading' | 'paused' | 'error';
@@ -82,6 +86,9 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
   const controllers = useRef<Record<string, AbortController>>({});
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  // One request per folder path, shared by every file headed there.
+  const folderIds = useRef(new Map<string, Promise<string>>());
   const loadSeq = useRef(0);
 
   const load = useCallback(async () => {
@@ -146,8 +153,10 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
     setUploads((current) => current.map((task) => (task.id === id ? { ...task, ...patch } : task)));
   }
 
-  function enqueue(files: FileList | File[]) {
-    const incoming = Array.from(files);
+  function enqueue(files: FileList | File[] | PickedFile[]) {
+    const incoming: PickedFile[] = Array.from(files as ArrayLike<File | PickedFile>).map((entry) =>
+      entry instanceof File ? { file: entry, dir: '' } : entry,
+    );
     if (incoming.length === 0) return;
     if (!canEdit) {
       onToast('只能上传到自己的文件夹');
@@ -155,8 +164,41 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
     }
     setUploads((current) => [
       ...current,
-      ...incoming.map((file) => ({ id: crypto.randomUUID(), file, parentId, loaded: 0, state: 'queued' as const })),
+      ...incoming.map(({ file, dir }) => ({ id: crypto.randomUUID(), file, parentId, dir, loaded: 0, state: 'queued' as const })),
     ]);
+  }
+
+  function folderFor(base: string, dir: string): Promise<string> {
+    if (!dir) return Promise.resolve(base);
+    const key = `${base}|${dir}`;
+    let pending = folderIds.current.get(key);
+    if (!pending) {
+      pending = ensureDriveFolder(base, dir).then((folder) => folder.id);
+      // A failure must not stick: the next file (or a retry) asks again.
+      pending.catch(() => folderIds.current.delete(key));
+      folderIds.current.set(key, pending);
+    }
+    return pending;
+  }
+
+  // Queues everything from a dropped or picked folder, recreating its subfolders.
+  function enqueuePicked(picked: Picked) {
+    if (!canEdit) {
+      onToast('只能上传到自己的文件夹');
+      return;
+    }
+    if (picked.files.length === 0 && picked.emptyDirs.length === 0) {
+      onToast(picked.folders > 0 ? '文件夹是空的' : '没有可上传的文件');
+      return;
+    }
+    const base = parentId;
+    if (picked.emptyDirs.length > 0) {
+      void Promise.all(picked.emptyDirs.map((dir) => folderFor(base, dir)))
+        .then(() => load())
+        .catch((err) => onToast(err instanceof Error ? err.message : '创建文件夹失败'));
+    }
+    enqueue(picked.files);
+    if (picked.folders > 0) onToast(`已加入 ${picked.folders} 个文件夹，共 ${picked.files.length} 个文件`);
   }
 
   // One upload at a time keeps the progress readable and the connection uncontended.
@@ -180,13 +222,15 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
           patchUpload(task.id, { uploadId, loaded: resumable.offset });
         }
       }
+      // Create the subfolder first, so a name clash shows up before any bytes are sent.
+      const target = await folderFor(task.parentId, task.dir);
       uploadId = await uploadFile(task.file, {
         uploadId,
         signal: controller.signal,
         onUploadId: (id) => patchUpload(task.id, { uploadId: id }),
         onProgress: (loaded) => patchUpload(task.id, { loaded }),
       });
-      await addDriveFile(task.parentId, uploadId);
+      await addDriveFile(target, uploadId);
       forgetUpload(task.file);
       setUploads((current) => current.filter((entry) => entry.id !== task.id));
       void load();
@@ -429,7 +473,9 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
         if (!canEdit) return;
         event.preventDefault();
         setDragging(false);
-        enqueue(event.dataTransfer.files);
+        void pickedFromDrop(event.dataTransfer)
+          .then(enqueuePicked)
+          .catch(() => onToast('无法读取拖入的内容'));
       }}
     >
       <div className="segmented" role="tablist" aria-label="网盘范围">
@@ -470,7 +516,24 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
           <>
             <button type="button" onClick={() => openPicker(fileInputRef)}>上传文件</button>
             <button type="button" className="secondary" onClick={() => openPicker(photoInputRef)}>上传照片</button>
+            {supportsFolderPicker && !isIOS && (
+              <button type="button" className="secondary" onClick={() => openPicker(folderInputRef)}>上传文件夹</button>
+            )}
             <button type="button" className="secondary" onClick={() => void newFolder()}>新建文件夹</button>
+            <input
+              ref={(input) => {
+                folderInputRef.current = input;
+                // Not in React's typings; makes the picker choose a whole folder.
+                input?.setAttribute('webkitdirectory', '');
+              }}
+              type="file"
+              multiple
+              hidden
+              onChange={(event) => {
+                if (event.target.files) enqueuePicked(pickedFromFolderInput(event.target.files));
+                event.target.value = '';
+              }}
+            />
             <input
               ref={fileInputRef}
               type="file"
@@ -527,7 +590,10 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
             return (
               <li key={task.id} className={`drive-upload ${task.state}`}>
                 <div className="drive-upload-head">
-                  <span className="drive-name">{task.file.name}</span>
+                  <span className="drive-name" title={task.dir ? `${task.dir}/${task.file.name}` : task.file.name}>
+                    {task.dir && <span className="drive-upload-dir">{task.dir}/</span>}
+                    {task.file.name}
+                  </span>
                   <span className="drive-meta">{formatSize(task.loaded)} / {formatSize(task.file.size)} · {status}</span>
                 </div>
                 <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>

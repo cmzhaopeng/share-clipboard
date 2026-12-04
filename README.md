@@ -43,6 +43,7 @@ Shared Clipboard is designed for the simple case of moving content between your 
 
 ### Core clipboard flow
 - Create text entries from the browser
+- Dropping a folder onto the clipboard adds the files inside it
 - Upload one or more attachments with an entry, with per-file and overall progress bars
 - Resumable uploads (up to 2 GB per file): files go up in 2 MB chunks; dropped connections retry automatically, a paused or failed upload continues from where it stopped (also after a page reload, by re-selecting the same file)
 - New entries default to private ("仅自己"); the list opens on the private tab
@@ -56,6 +57,7 @@ Shared Clipboard is designed for the simple case of moving content between your 
 
 ### Drive (网盘)
 - Per-user folder tree next to the clipboard ("剪贴板 | 网盘" switch): upload, new folder, rename, move, delete
+- Upload whole folders ("上传文件夹" or drag a folder in): subfolders are recreated, a folder whose name already exists is merged into, and .DS_Store / Thumbs.db / desktop.ini are skipped
 - Search by name across the whole drive (own files, or everything shared), each result showing its folder path
 - Download any folder as a .zip (streamed; images, video and archives are stored uncompressed)
 - Recycle bin (回收站): deleting moves a file or folder there for 30 days; restore puts it back in its folder (or the root if that folder is gone), "彻底删除" / "清空回收站" remove it for good
@@ -109,7 +111,7 @@ curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 
 The drive API takes the same finished uploads: `POST /api/drive/files` with `{"parentId":"","uploadId":"..."}`
 (`parentId` empty = drive root). Also `GET /api/drive/list?scope=mine|shared&folder=ID`, `POST /api/drive/folders`
-`{"parentId","name"}`, `PATCH /api/drive/nodes/{id}` with `name`, `parentId` or `visibility`, `DELETE /api/drive/nodes/{id}`
+`{"parentId","name"}`, `POST /api/drive/folders/ensure` `{"parentId","path":"a/b"}` (reuse or create each level), `PATCH /api/drive/nodes/{id}` with `name`, `parentId` or `visibility`, `DELETE /api/drive/nodes/{id}`
 (to the recycle bin; `?permanent=1` deletes for good), `GET /api/drive/list?scope=trash`, `POST /api/drive/restore` `{"id"}`,
 `DELETE /api/drive/trash` (empty the bin), `GET /api/drive/search?scope=mine|shared&q=...` and `GET /api/drive/zip/{folderId}`.
 

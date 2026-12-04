@@ -22,6 +22,7 @@ import (
 //
 //	GET    /api/drive/list?scope=mine|shared&folder=ID   folder contents (+ breadcrumb path)
 //	POST   /api/drive/folders   {"parentId","name"}
+//	POST   /api/drive/folders/ensure {"parentId","path":"a/b/c"}  folder upload: reuse or create each level
 //	POST   /api/drive/files     {"parentId","uploadId"}    finished upload → file node
 //	POST   /api/drive/save      {"parentId","itemId","storedName"}  copy a clipboard attachment
 //	PATCH  /api/drive/nodes/ID  {"name"} | {"parentId"} | {"visibility"}
@@ -280,6 +281,12 @@ func (a *App) handleDrive(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.createDriveFolder(w, r, user)
+	case path == "folders/ensure":
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, http.MethodPost)
+			return
+		}
+		a.ensureDriveFolder(w, r, user)
 	case path == "files":
 		if r.Method != http.MethodPost {
 			methodNotAllowed(w, http.MethodPost)
@@ -467,6 +474,81 @@ func (a *App) createDriveFolder(w http.ResponseWriter, r *http.Request, user aut
 	}
 	a.notifyDrive(user.Username, body.ParentID)
 	writeJSON(w, http.StatusCreated, node)
+}
+
+// ensureDriveFolder walks path below parentId, reusing folders that already exist and
+// creating the missing ones, and returns the last folder. Uploading a folder whose name is
+// taken therefore merges into it; a file with one of the names is a conflict.
+func (a *App) ensureDriveFolder(w http.ResponseWriter, r *http.Request, user authUser) {
+	var body struct {
+		ParentID string `json:"parentId"`
+		Path     string `json:"path"`
+	}
+	if !decodeDriveBody(w, r, &body) {
+		return
+	}
+	var names []string
+	for _, segment := range strings.Split(body.Path, "/") {
+		if strings.TrimSpace(segment) == "" {
+			continue
+		}
+		name, err := cleanDriveName(segment)
+		if err != nil {
+			writeDriveError(w, err)
+			return
+		}
+		names = append(names, name)
+	}
+	if len(names) == 0 || len(names) > maxDriveDepth {
+		writeDriveError(w, newBadItemRequest("文件夹路径无效"))
+		return
+	}
+	a.mu.Lock()
+	folder, created, err := func() (DriveNode, bool, error) {
+		if _, err := a.ownedDriveFolderLocked(body.ParentID, user); err != nil {
+			return DriveNode{}, false, err
+		}
+		parentID := body.ParentID
+		var current DriveNode
+		created := false
+		for _, name := range names {
+			existing, err := scanDriveNode(a.db.QueryRow(`SELECT `+driveColumns+` FROM drive_nodes WHERE owner = ? AND parent_id = ? AND name = ? AND trashed_at = ''`, user.Username, parentID, name))
+			switch {
+			case err == nil && existing.Kind == driveFolder:
+				current = existing
+			case err == nil:
+				return DriveNode{}, false, fmt.Errorf("%w：“%s”", errDriveConflict, name)
+			case errors.Is(err, sql.ErrNoRows):
+				now := time.Now().UTC()
+				current = DriveNode{ID: randomID(), Owner: user.Username, ParentID: parentID, Kind: driveFolder, Name: name, Visibility: visibilityPrivate, CreatedAt: now, UpdatedAt: now}
+				tx, err := a.db.Begin()
+				if err != nil {
+					return DriveNode{}, false, err
+				}
+				if err := a.insertDriveNodeLocked(r.Context(), tx, current); err != nil {
+					_ = tx.Rollback()
+					return DriveNode{}, false, err
+				}
+				if err := tx.Commit(); err != nil {
+					return DriveNode{}, false, err
+				}
+				created = true
+			default:
+				return DriveNode{}, false, err
+			}
+			parentID = current.ID
+		}
+		return current, created, nil
+	}()
+	a.mu.Unlock()
+	if err != nil {
+		writeDriveError(w, err)
+		return
+	}
+	if created {
+		a.notifyDrive(user.Username, body.ParentID)
+	}
+	writeJSON(w, http.StatusOK, folder)
 }
 
 // addDriveFile records a file already placed at storedPath (inside driveDir) as a new node,

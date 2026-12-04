@@ -339,3 +339,47 @@ func TestDriveTrashExpiresAfterRetention(t *testing.T) {
 		t.Fatalf("expired file still on disk: %v", err)
 	}
 }
+
+func TestDriveEnsureFolderPath(t *testing.T) {
+	_, server, _ := newTestServer(t)
+	c := loggedInClient(t, server.URL, "tester", "secret-pass")
+	upsertUser(t, c, server.URL, "alice", "alice-pass-123", false)
+	alice := loggedInClient(t, server.URL, "alice", "alice-pass-123")
+
+	code, raw := driveDo(t, c, http.MethodPost, server.URL+"/api/drive/folders/ensure", `{"parentId":"","path":"照片/2024/旅行"}`)
+	trip := mustDriveNode(t, code, raw, http.StatusOK)
+	if trip.Name != "旅行" {
+		t.Fatalf("ensured = %+v", trip)
+	}
+	// Ensuring again, or a sibling below the same folders, reuses what exists.
+	code, raw = driveDo(t, c, http.MethodPost, server.URL+"/api/drive/folders/ensure", `{"parentId":"","path":"照片/2024/旅行"}`)
+	if again := mustDriveNode(t, code, raw, http.StatusOK); again.ID != trip.ID {
+		t.Fatalf("second ensure made a new folder: %+v", again)
+	}
+	code, raw = driveDo(t, c, http.MethodPost, server.URL+"/api/drive/folders/ensure", `{"parentId":"","path":"照片/2024/家"}`)
+	home := mustDriveNode(t, code, raw, http.StatusOK)
+	if home.ParentID != trip.ParentID {
+		t.Fatalf("sibling not under the same 2024 folder: %+v vs %+v", home, trip)
+	}
+	if root := driveList(t, c, server.URL, ""); len(root.Items) != 1 {
+		t.Fatalf("root = %+v", root.Items)
+	}
+
+	// A file in the way is a conflict; bad segments and other users' folders are refused.
+	uploadToDrive(t, c, server.URL, trip.ID, "notes", []byte("x"))
+	if code, raw := driveDo(t, c, http.MethodPost, server.URL+"/api/drive/folders/ensure", `{"parentId":"`+trip.ID+`","path":"notes/sub"}`); code != http.StatusConflict {
+		t.Fatalf("file in the way status=%d body=%s", code, raw)
+	}
+	if code, _ := driveDo(t, c, http.MethodPost, server.URL+"/api/drive/folders/ensure", `{"parentId":"","path":"a/../b"}`); code != http.StatusBadRequest {
+		t.Fatalf("dot-dot segment status=%d", code)
+	}
+	if code, _ := driveDo(t, alice, http.MethodPost, server.URL+"/api/drive/folders/ensure", `{"parentId":"`+trip.ID+`","path":"x"}`); code != http.StatusNotFound {
+		t.Fatalf("other user's folder status=%d", code)
+	}
+	// A trashed folder is not reused: a fresh one takes its name.
+	driveDo(t, c, http.MethodDelete, server.URL+"/api/drive/nodes/"+home.ID, "")
+	code, raw = driveDo(t, c, http.MethodPost, server.URL+"/api/drive/folders/ensure", `{"parentId":"","path":"照片/2024/家"}`)
+	if fresh := mustDriveNode(t, code, raw, http.StatusOK); fresh.ID == home.ID {
+		t.Fatalf("reused a trashed folder")
+	}
+}

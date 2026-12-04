@@ -19,6 +19,7 @@ import {
 import ApiTokensPanel from './ApiTokensPanel';
 import AppearancePanel from './AppearancePanel';
 import DrivePanel from './DrivePanel';
+import { pickedFromDrop } from './dropFiles';
 import AttachmentViewer, { fileExtension } from './AttachmentViewer';
 import { attachmentKind, copyAttachment, copyKind, shareAttachment, shareLabel } from './fileActions';
 import { formatSize, formatTime } from './format';
@@ -749,7 +750,15 @@ function App() {
               }}
               onDrop={(event) => {
                 event.preventDefault();
-                addFiles(event.dataTransfer.files);
+                // A dropped folder contributes the files inside it (a clipboard item has no folders).
+                void pickedFromDrop(event.dataTransfer)
+                  .then((picked) => {
+                    if (picked.folders > 0) {
+                      showToast(picked.files.length > 0 ? `已加入文件夹中的 ${picked.files.length} 个文件` : '文件夹是空的');
+                    }
+                    addFiles(picked.files.map((entry) => entry.file));
+                  })
+                  .catch(() => showToast('无法读取拖入的内容'));
               }}
             >
               <button type="button" className="secondary" onClick={() => void pasteFromClipboard()}>粘贴</button>

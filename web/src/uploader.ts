@@ -201,7 +201,25 @@ type UploadOptions = {
 
 // uploadFile sends file to the server, resuming uploadId when it still exists, and
 // returns the id of the finished upload. Transient failures are retried with backoff.
+// UnreadableFileError: the browser cannot read the file at all, typically a folder dropped
+// onto the page or a file deleted after it was picked. Retrying cannot help.
+export class UnreadableFileError extends Error {
+  constructor(readonly fileName: string) {
+    super(`无法读取“${fileName}”，可能是文件夹或已被移动/删除`);
+  }
+}
+
+async function ensureReadable(file: File) {
+  try {
+    // Reading one byte is enough to fail for a folder or a vanished file.
+    await file.slice(0, Math.min(1, file.size) || 1).arrayBuffer();
+  } catch {
+    throw new UnreadableFileError(file.name);
+  }
+}
+
 export async function uploadFile(file: File, { uploadId, signal, onUploadId, onProgress }: UploadOptions): Promise<string> {
+  await ensureReadable(file);
   let status = uploadId ? await getUpload(uploadId) : null;
   if (!status) {
     status = await startUpload(file);
@@ -231,6 +249,8 @@ export async function uploadFile(file: File, { uploadId, signal, onUploadId, onP
         continue;
       }
       if (!retryable(err) || ++failures > MAX_RETRIES) throw err;
+      // A failed send can also mean the file itself became unreadable; that never recovers.
+      if (!(err instanceof UploadHttpError)) await ensureReadable(file);
       await sleep(Math.min(16_000, 1000 * 2 ** (failures - 1)), signal);
       try {
         const current = await getUpload(id);
@@ -249,6 +269,7 @@ export async function uploadFile(file: File, { uploadId, signal, onUploadId, onP
 // sendErrorText explains why sending failed, and whether pressing the button again can help
 // (a dropped connection or an expired upload can; a refused file or request cannot).
 export function sendErrorText(err: unknown): { text: string; retry: boolean } {
+  if (err instanceof UnreadableFileError) return { text: `${err.message}，请移除它`, retry: false };
   if (!(err instanceof UploadHttpError)) {
     return { text: err instanceof Error ? err.message : '发送失败', retry: true };
   }

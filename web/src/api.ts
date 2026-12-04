@@ -199,6 +199,11 @@ export function createDriveFolder(parentId: string, name: string): Promise<Drive
   return postJSON<DriveNode>('/api/drive/folders', { parentId, name });
 }
 
+// ensureDriveFolder returns the folder at path ("a/b/c") below parentId, creating missing levels.
+export function ensureDriveFolder(parentId: string, path: string): Promise<DriveNode> {
+  return postJSON<DriveNode>('/api/drive/folders/ensure', { parentId, path });
+}
+
 export function addDriveFile(parentId: string, uploadId: string): Promise<DriveNode> {
   return postJSON<DriveNode>('/api/drive/files', { parentId, uploadId });
 }
