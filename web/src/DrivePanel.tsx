@@ -18,7 +18,7 @@ import {
 import { fileExtension } from './AttachmentViewer';
 import { pickedFromDrop, pickedFromFolderInput, supportsFolderPicker, type Picked, type PickedFile } from './dropFiles';
 import { attachmentKind, isIOS } from './fileActions';
-import { formatSize, formatTime } from './format';
+import { folderSummary, formatSize, formatTime } from './format';
 import { PHOTO_ACCEPT, discardUpload, findResumableUpload, forgetUpload, isAbortError, sendErrorText, uploadFile } from './uploader';
 import { notePickerOpened } from './version';
 
@@ -64,6 +64,13 @@ function asAttachment(node: DriveNode): Attachment {
     previewUrl: node.previewUrl,
     inlineUrl: node.inlineUrl,
   };
+}
+
+// nodeSizeLabel is the size part of a row's details: a file's size, or a folder's
+// file count and total size, followed by a separator ("" when there is nothing to show).
+function nodeSizeLabel(node: DriveNode): string {
+  const label = node.kind === 'file' ? formatSize(node.size) : folderSummary(node);
+  return label ? `${label} · ` : '';
 }
 
 function percentOf(loaded: number, size: number): number {
@@ -393,7 +400,7 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
             <span className="drive-text">
               <span className="drive-name">{node.name}</span>
               <span className="drive-meta">
-                {node.kind === 'file' ? `${formatSize(node.size)} · ` : ''}
+                {nodeSizeLabel(node)}
                 {formatTime(node.updatedAt)}
                 {!mine && ` · ${node.owner}`}
                 {searchActive && ` · 位于 ${node.location || rootLabel}`}
@@ -443,7 +450,7 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
             <span className="drive-text">
               <span className="drive-name">{node.name}</span>
               <span className="drive-meta">
-                {node.kind === 'file' ? `${formatSize(node.size)} · ` : ''}
+                {nodeSizeLabel(node)}
                 删除于 {node.trashedAt ? formatTime(node.trashedAt) : ''} · 原位置 {node.location || '我的网盘'}
               </span>
             </span>
@@ -508,6 +515,7 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
             </button>
           </span>
         ))}
+        {folder && folderSummary(folder) && <span className="hint drive-folder-summary">{folderSummary(folder)}</span>}
         {(loading || searching) && <span className="hint">{searching ? '搜索中…' : '加载中…'}</span>}
       </nav>
 

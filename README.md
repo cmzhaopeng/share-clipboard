@@ -59,6 +59,7 @@ Shared Clipboard is designed for the simple case of moving content between your 
 - Per-user folder tree next to the clipboard ("剪贴板 | 网盘" switch): upload, new folder, rename, move, delete
 - Upload whole folders ("上传文件夹" or drag a folder in): subfolders are recreated, a folder whose name already exists is merged into, and .DS_Store / Thumbs.db / desktop.ini are skipped
 - Search by name across the whole drive (own files, or everything shared), each result showing its folder path
+- Every folder shows how many files it holds and the space they take on the server ("12 个文件 · 3.4 MB"), counting subfolders and leaving out what is in the recycle bin; the folder you are in shows the same next to its path
 - Download any folder as a .zip (streamed; images, video and archives are stored uncompressed)
 - Recycle bin (回收站): deleting moves a file or folder there for 30 days; restore puts it back in its folder (or the root if that folder is gone), "彻底删除" / "清空回收站" remove it for good
 - Files up to 2 GB through the same resumable chunked uploads, with an upload queue showing per-file progress, pause / continue / cancel
@@ -114,6 +115,7 @@ The drive API takes the same finished uploads: `POST /api/drive/files` with `{"p
 `{"parentId","name"}`, `POST /api/drive/folders/ensure` `{"parentId","path":"a/b"}` (reuse or create each level), `PATCH /api/drive/nodes/{id}` with `name`, `parentId` or `visibility`, `DELETE /api/drive/nodes/{id}`
 (to the recycle bin; `?permanent=1` deletes for good), `GET /api/drive/list?scope=trash`, `POST /api/drive/restore` `{"id"}`,
 `DELETE /api/drive/trash` (empty the bin), `GET /api/drive/search?scope=mine|shared&q=...` and `GET /api/drive/zip/{folderId}`.
+Folders in list, search and recycle-bin responses carry `fileCount` and `totalSize` (bytes), counted over everything below them.
 
 Partial uploads live in `DATA_DIR/uploads` (not backed up) and are dropped after 24 hours without progress.
 

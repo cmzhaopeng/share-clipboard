@@ -76,6 +76,10 @@ func (a *App) searchDrive(w http.ResponseWriter, r *http.Request, user authUser)
 		node.fillURLs()
 		results = append(results, node)
 	}
+	if err := a.fillDriveFolderStatsLocked(results); err != nil {
+		writeDriveError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, driveListing{Path: []DriveNode{}, Items: results})
 }
 

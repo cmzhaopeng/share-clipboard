@@ -105,6 +105,10 @@ func (a *App) listDriveTrash(w http.ResponseWriter, user authUser) {
 			}
 		}
 	}
+	if err := a.fillDriveFolderStatsLocked(items); err != nil {
+		writeDriveError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, driveListing{Path: []DriveNode{}, Items: items})
 }
 
