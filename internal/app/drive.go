@@ -67,6 +67,10 @@ type DriveNode struct {
 	URL        string `json:"url,omitempty"`
 	PreviewURL string `json:"previewUrl,omitempty"`
 	InlineURL  string `json:"inlineUrl,omitempty"`
+	// FileCount and TotalSize are set on folders in listings: the files anywhere below the
+	// folder and the bytes they take on the server (see drive_stats.go).
+	FileCount *int64 `json:"fileCount,omitempty"`
+	TotalSize *int64 `json:"totalSize,omitempty"`
 }
 
 type driveListing struct {
@@ -426,6 +430,18 @@ func (a *App) listDrive(w http.ResponseWriter, r *http.Request, user authUser) {
 	}
 	for i := range listing.Items {
 		listing.Items[i].fillURLs()
+	}
+	if err := a.fillDriveFolderStatsLocked(listing.Items); err != nil {
+		writeDriveError(w, err)
+		return
+	}
+	if listing.Folder != nil {
+		current := []DriveNode{*listing.Folder}
+		if err := a.fillDriveFolderStatsLocked(current); err != nil {
+			writeDriveError(w, err)
+			return
+		}
+		listing.Folder = &current[0]
 	}
 	sortDriveNodes(listing.Items)
 	writeJSON(w, http.StatusOK, listing)

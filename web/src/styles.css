@@ -713,6 +713,7 @@ label > span { display: block; color: var(--text-2); font-size: 14px; margin-bot
 .drive-crumb { display: inline-flex; align-items: center; gap: 2px; color: var(--text-3); min-width: 0; }
 .drive-breadcrumbs .link-button { min-height: 32px; padding: 4px 6px; border-radius: var(--radius-s); color: var(--text-2); max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drive-breadcrumbs .link-button:disabled { color: var(--text); font-weight: 600; opacity: 1; cursor: default; }
+.drive-folder-summary { margin-left: 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (hover: hover) {
   .drive-breadcrumbs .link-button:hover:not(:disabled) { background: var(--surface-2); color: var(--text); text-decoration: none; }
 }

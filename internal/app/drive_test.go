@@ -383,3 +383,83 @@ func TestDriveEnsureFolderPath(t *testing.T) {
 		t.Fatalf("reused a trashed folder")
 	}
 }
+
+func TestDriveFolderStats(t *testing.T) {
+	_, server, _ := newTestServer(t)
+	c := loggedInClient(t, server.URL, "tester", "secret-pass")
+	upsertUser(t, c, server.URL, "alice", "alice-pass-123", false)
+	alice := loggedInClient(t, server.URL, "alice", "alice-pass-123")
+
+	code, raw := driveDo(t, c, http.MethodPost, server.URL+"/api/drive/folders/ensure", `{"parentId":"","path":"资料/照片/2024"}`)
+	year := mustDriveNode(t, code, raw, http.StatusOK)
+	photos := year.ParentID
+	code, raw = driveDo(t, c, http.MethodPost, server.URL+"/api/drive/folders", `{"parentId":"","name":"空的"}`)
+	mustDriveNode(t, code, raw, http.StatusCreated)
+	root := driveList(t, c, server.URL, "")
+	var docsID string
+	for _, n := range root.Items {
+		if n.Name == "资料" {
+			docsID = n.ID
+		}
+	}
+
+	uploadToDrive(t, c, server.URL, docsID, "a.txt", []byte("12345"))               // 5 bytes in 资料
+	uploadToDrive(t, c, server.URL, photos, "b.txt", []byte("1234567890"))          // 10 bytes in 照片
+	uploadToDrive(t, c, server.URL, year.ID, "c.txt", []byte("123"))                // 3 bytes in 2024
+	trashed := uploadToDrive(t, c, server.URL, year.ID, "d.txt", []byte("1234567")) // trashed below
+	uploadToDrive(t, c, server.URL, "", "top.txt", []byte("xx"))                    // root file, no stats
+
+	want := func(t *testing.T, n DriveNode, files, bytes int64) {
+		t.Helper()
+		if n.FileCount == nil || n.TotalSize == nil || *n.FileCount != files || *n.TotalSize != bytes {
+			var gotFiles, gotBytes any
+			if n.FileCount != nil {
+				gotFiles = *n.FileCount
+			}
+			if n.TotalSize != nil {
+				gotBytes = *n.TotalSize
+			}
+			t.Fatalf("%s stats = %v files / %v bytes, want %d / %d", n.Name, gotFiles, gotBytes, files, bytes)
+		}
+	}
+	byName := func(items []DriveNode, name string) DriveNode {
+		t.Helper()
+		for _, n := range items {
+			if n.Name == name {
+				return n
+			}
+		}
+		t.Fatalf("%q not in %+v", name, items)
+		return DriveNode{}
+	}
+
+	root = driveList(t, c, server.URL, "")
+	want(t, byName(root.Items, "资料"), 4, 25)
+	want(t, byName(root.Items, "空的"), 0, 0)
+	if top := byName(root.Items, "top.txt"); top.FileCount != nil || top.TotalSize != nil {
+		t.Fatalf("file carries folder stats: %+v", top)
+	}
+
+	// Trashed files stop counting; the folder being listed carries its own totals.
+	driveDo(t, c, http.MethodDelete, server.URL+"/api/drive/nodes/"+trashed.ID, "")
+	inside := driveList(t, c, server.URL, "folder="+docsID)
+	want(t, *inside.Folder, 3, 18)
+	want(t, byName(inside.Items, "照片"), 2, 13)
+
+	// A folder in the recycle bin still shows what a restore would bring back.
+	driveDo(t, c, http.MethodDelete, server.URL+"/api/drive/nodes/"+photos, "")
+	bin := driveList(t, c, server.URL, "scope=trash")
+	want(t, byName(bin.Items, "照片"), 2, 13)
+	want(t, *driveList(t, c, server.URL, "folder="+docsID).Folder, 1, 5)
+
+	// Search results and other users' views of a shared folder carry the same numbers.
+	code, raw = driveDo(t, c, http.MethodGet, server.URL+"/api/drive/search?q="+"%E8%B5%84%E6%96%99", "")
+	if code != http.StatusOK {
+		t.Fatalf("search status=%d body=%s", code, raw)
+	}
+	var found driveListing
+	_ = json.Unmarshal([]byte(raw), &found)
+	want(t, byName(found.Items, "资料"), 1, 5)
+	driveDo(t, c, http.MethodPatch, server.URL+"/api/drive/nodes/"+docsID, `{"visibility":"shared"}`)
+	want(t, byName(driveList(t, alice, server.URL, "scope=shared").Items, "资料"), 1, 5)
+}

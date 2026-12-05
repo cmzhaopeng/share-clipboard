@@ -171,6 +171,9 @@ export type DriveNode = {
   trashedAt?: string;
   // Folder path ("a/b") on search results and recycle-bin entries; empty = drive root.
   location?: string;
+  // On folders in listings: files anywhere below the folder and the bytes they take on the server.
+  fileCount?: number;
+  totalSize?: number;
 };
 
 export type DriveListing = {
