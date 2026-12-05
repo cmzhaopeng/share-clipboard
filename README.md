@@ -64,6 +64,7 @@ Shared Clipboard is designed for the simple case of moving content between your 
 - Recycle bin (回收站): deleting moves a file or folder there for 30 days; restore puts it back in its folder (or the root if that folder is gone), "彻底删除" / "清空回收站" remove it for good
 - Files up to 2 GB through the same resumable chunked uploads, with an upload queue showing per-file progress, pause / continue / cancel
 - Everything is private by default; a file or folder can be shared with everyone, and a shared folder shares everything inside it, read-only for other users ("共享文件")
+- Public links (外链) for files and folders: anyone with the link can download without logging in (a folder comes as a .zip). Links are `/s/<128-bit random token>`, so they cannot be guessed; each can expire after 1/7/30 days, allow a limited number of downloads, and need a 4-character 提取码. Opening the link only shows a landing page (so chat-app previews and mail scanners use up nothing); the download happens when 下载 is pressed. Expired, revoked, used-up and deleted links all give the same 404, wrong codes and unknown links are rate-limited per IP, and the pages send `noindex` and `no-referrer`. "我的外链" lists every link with its download count, to copy or revoke
 - "存网盘" on any clipboard attachment keeps a copy in the drive (hard link, no extra space) that outlives the clipboard item
 - Drive files live in `DATA_DIR/files/drive/`, so the backup job includes them
 

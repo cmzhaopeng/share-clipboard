@@ -45,6 +45,8 @@ type App struct {
 	db     *sql.DB
 	events *eventHub
 	limit  loginLimiter
+	// linkLimit counts unknown share links and wrong 提取码 per client IP and per link.
+	linkLimit loginLimiter
 
 	uploadLocks uploadLocks
 }
@@ -167,6 +169,8 @@ func (a *App) routes() {
 	a.mux.HandleFunc("/api/latest", a.handleLatest)
 	a.mux.HandleFunc("/api/tokens", a.handleTokens)
 	a.mux.HandleFunc("/api/tokens/", a.handleTokens)
+	// Public share links: no login, see drive_links.go.
+	a.mux.HandleFunc("/s/", a.handlePublicLink)
 	a.mux.Handle("/", a.frontendHandler())
 }
 
@@ -1069,6 +1073,9 @@ func (a *App) deleteUser(username string) error {
 	if _, err := a.db.Exec(`DELETE FROM api_tokens WHERE username = ?`, trimmedUsername); err != nil {
 		return err
 	}
+	if _, err := a.db.Exec(`DELETE FROM drive_links WHERE owner = ?`, trimmedUsername); err != nil {
+		return err
+	}
 	_, err = a.db.Exec(`DELETE FROM sessions WHERE username = ?`, trimmedUsername)
 	return err
 }
@@ -1168,6 +1175,21 @@ func (a *App) initDatabase() error {
 		`CREATE INDEX IF NOT EXISTS drive_nodes_parent ON drive_nodes(parent_id);`,
 		`CREATE INDEX IF NOT EXISTS drive_nodes_trash ON drive_nodes(owner, trashed_at);`,
 		`CREATE INDEX IF NOT EXISTS drive_nodes_visibility ON drive_nodes(visibility);`,
+		// Public links to drive files and folders (drive_links.go). expires_at '' never expires,
+		// max_downloads 0 is unlimited; code is the optional 提取码.
+		`CREATE TABLE IF NOT EXISTS drive_links (
+			id TEXT PRIMARY KEY,
+			token TEXT NOT NULL UNIQUE,
+			owner TEXT NOT NULL,
+			node_id TEXT NOT NULL,
+			code TEXT NOT NULL DEFAULT '',
+			expires_at TEXT NOT NULL DEFAULT '',
+			max_downloads INTEGER NOT NULL DEFAULT 0,
+			downloads INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS drive_links_owner ON drive_links(owner);`,
+		`CREATE INDEX IF NOT EXISTS drive_links_node ON drive_links(node_id);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := a.db.Exec(stmt); err != nil {

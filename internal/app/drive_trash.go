@@ -255,6 +255,10 @@ func (a *App) purgeDriveSubtreesLocked(rootIDs []string) ([]string, error) {
 			_ = tx.Rollback()
 			return nil, err
 		}
+		if _, err := tx.Exec(`DELETE FROM drive_links WHERE node_id = ?`, id); err != nil {
+			_ = tx.Rollback()
+			return nil, err
+		}
 	}
 	return stored, tx.Commit()
 }

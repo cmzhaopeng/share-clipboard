@@ -16,6 +16,7 @@ import {
   type DriveScope,
 } from './api';
 import { fileExtension } from './AttachmentViewer';
+import DriveLinks from './DriveLinks';
 import { pickedFromDrop, pickedFromFolderInput, supportsFolderPicker, type Picked, type PickedFile } from './dropFiles';
 import { attachmentKind, isIOS } from './fileActions';
 import { folderSummary, formatSize, formatTime } from './format';
@@ -88,6 +89,8 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
   const [searching, setSearching] = useState(false);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [moving, setMoving] = useState<DriveNode | null>(null);
+  // Open 外链 sheet: a node to link, or 'all' for every link the user has.
+  const [linking, setLinking] = useState<DriveNode | 'all' | null>(null);
   const [uploads, setUploads] = useState<UploadTask[]>([]);
   const [dragging, setDragging] = useState(false);
   const controllers = useRef<Record<string, AbortController>>({});
@@ -428,6 +431,7 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
               <>
                 <button type="button" className="secondary" onClick={() => void rename(node)}>重命名</button>
                 <button type="button" className="secondary" onClick={() => { setOpenMenu(null); setMoving(node); }}>移动</button>
+                <button type="button" className="secondary" onClick={() => { setOpenMenu(null); setLinking(node); }}>外链</button>
                 <button type="button" className="secondary" onClick={() => void toggleShare(node)} disabled={node.sharedByParent && node.visibility !== 'shared'} title={node.sharedByParent ? '所在文件夹已共享' : undefined}>
                   {node.visibility === 'shared' ? '取消共享' : '共享给所有人'}
                 </button>
@@ -565,6 +569,9 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
             />
           </>
         )}
+        {scope === 'mine' && !folder && (
+          <button type="button" className="secondary" onClick={() => setLinking('all')}>我的外链</button>
+        )}
         {folder && scope !== 'trash' && (
           <a className="button secondary" href={driveZipUrl(folder.id)} download={`${folder.name}.zip`}>
             打包下载
@@ -641,6 +648,7 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
         <ul className="drive-list">{items.map(scope === 'trash' && !folder ? renderTrashNode : renderNode)}</ul>
       )}
 
+      {linking && <DriveLinks node={linking === 'all' ? undefined : linking} onClose={() => setLinking(null)} onToast={onToast} />}
       {moving && <MoveDialog node={moving} onCancel={() => setMoving(null)} onMove={(target) => void moveTo(moving, target)} />}
     </section>
   );
