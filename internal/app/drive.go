@@ -31,6 +31,7 @@ import (
 //	GET    /api/drive/search?scope=mine|shared&q=TEXT   names matching anywhere in the drive
 //	GET    /api/drive/zip/ID                a folder and everything in it as a .zip
 //	GET    /api/drive/files/ID[?inline=1], /api/drive/previews/ID
+//	GET    /api/drive/links[?node=ID]  the user's public links; POST /api/drive/links; DELETE /api/drive/links/ID
 //
 // Trashing marks only the top node (trashed_at); everything below it becomes unreachable
 // through that ancestor and comes back with it on restore.
@@ -321,6 +322,8 @@ func (a *App) handleDrive(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.zipDriveFolder(w, r, user, strings.TrimPrefix(path, "zip/"))
+	case path == "links" || strings.HasPrefix(path, "links/"):
+		a.handleDriveLinks(w, r, user, strings.TrimPrefix(strings.TrimPrefix(path, "links"), "/"))
 	case path == "save":
 		if r.Method != http.MethodPost {
 			methodNotAllowed(w, http.MethodPost)

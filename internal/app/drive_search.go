@@ -104,8 +104,13 @@ func (a *App) zipDriveFolder(w http.ResponseWriter, r *http.Request, user authUs
 		writeDriveError(w, err)
 		return
 	}
+	a.writeDriveZip(w, folder.Name, entries)
+}
+
+// writeDriveZip sends entries (from zipEntriesLocked) as name.zip.
+func (a *App) writeDriveZip(w http.ResponseWriter, name string, entries []zipEntry) {
 	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", contentDisposition("attachment", folder.Name+".zip"))
+	w.Header().Set("Content-Disposition", contentDisposition("attachment", name+".zip"))
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	zw := zip.NewWriter(w)

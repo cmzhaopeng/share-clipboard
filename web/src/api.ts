@@ -239,3 +239,39 @@ export function searchDrive(scope: 'mine' | 'shared', q: string, signal?: AbortS
 export function driveZipUrl(id: string): string {
   return `/api/drive/zip/${encodeURIComponent(id)}`;
 }
+
+export type DriveLink = {
+  id: string;
+  token: string;
+  // Path of the public page ("/s/<token>"); see linkAddress.
+  url: string;
+  nodeId: string;
+  name: string;
+  kind: 'folder' | 'file' | '';
+  size: number;
+  location: string;
+  code: string;
+  expiresAt?: string;
+  // 0 is unlimited.
+  maxDownloads: number;
+  downloads: number;
+  createdAt: string;
+  status: 'active' | 'expired' | 'exhausted' | 'missing';
+};
+
+export function listDriveLinks(nodeId = ''): Promise<DriveLink[]> {
+  const query = nodeId ? `?${new URLSearchParams({ node: nodeId })}` : '';
+  return request<{ links: DriveLink[] }>(`/api/drive/links${query}`).then((data) => data.links);
+}
+
+export function createDriveLink(options: { nodeId: string; expiresDays: number; maxDownloads: number; withCode: boolean }): Promise<DriveLink> {
+  return postJSON<DriveLink>('/api/drive/links', options);
+}
+
+export function revokeDriveLink(id: string): Promise<void> {
+  return request<void>(`/api/drive/links/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function linkAddress(link: DriveLink): string {
+  return `${window.location.origin}${link.url}`;
+}
