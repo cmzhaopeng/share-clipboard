@@ -20,9 +20,14 @@ export function isStandalone(): boolean {
 export const isIOS =
   /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
+const isMobile = isIOS || /Android/i.test(navigator.userAgent);
+
+// Only phones get "分享": desktop share sheets (Windows, macOS) are rarely what people want and refuse
+// many file types anyway, so computers always download.
 export const canShareFiles = (() => {
   try {
     return (
+      isMobile &&
       typeof navigator.share === 'function' &&
       typeof navigator.canShare === 'function' &&
       navigator.canShare({ files: [new File(['x'], 'x.txt', { type: 'text/plain' })] })
