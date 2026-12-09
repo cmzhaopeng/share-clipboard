@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   addDriveFile,
+  batchDrive,
   createDriveFolder,
   deleteDriveNode,
   driveZipUrl,
@@ -11,6 +12,7 @@ import {
   searchDrive,
   updateDriveNode,
   type Attachment,
+  type DriveBatchAction,
   type DriveListing,
   type DriveNode,
   type DriveScope,
@@ -88,7 +90,14 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
   const [results, setResults] = useState<DriveNode[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
-  const [moving, setMoving] = useState<DriveNode | null>(null);
+  // Open folder picker: the nodes to move or copy somewhere.
+  const [picking, setPicking] = useState<{ nodes: DriveNode[]; action: 'move' | 'copy' } | null>(null);
+  // 多选 mode: rows show checkboxes and the toolbar turns into the batch actions.
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [busy, setBusy] = useState(false);
+  // Last row clicked in 多选 mode, the anchor for shift-click ranges.
+  const anchorId = useRef<string | null>(null);
   // Open 外链 sheet: a node to link, or 'all' for every link the user has.
   const [linking, setLinking] = useState<DriveNode | 'all' | null>(null);
   const [uploads, setUploads] = useState<UploadTask[]>([]);
@@ -123,7 +132,27 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
 
   useEffect(() => {
     setOpenMenu(null);
+    setSelecting(false);
+    setSelected(new Set());
   }, [scope, folderId]);
+
+  // Drop selected rows that left the folder (deleted or moved elsewhere, here or on another device).
+  useEffect(() => {
+    setSelected((current) => {
+      const present = new Set(listing.items.map((item) => item.id));
+      const kept = [...current].filter((id) => present.has(id));
+      return kept.length === current.size ? current : new Set(kept);
+    });
+  }, [listing]);
+
+  useEffect(() => {
+    if (!selecting) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') exitSelecting();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selecting]);
 
   useEffect(() => {
     setSearch('');
@@ -358,16 +387,77 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
     }
   }
 
-  async function moveTo(node: DriveNode, targetId: string) {
-    setMoving(null);
-    if (targetId === node.parentId) return;
+  function exitSelecting() {
+    setSelecting(false);
+    setSelected(new Set());
+    anchorId.current = null;
+  }
+
+  // toggleSelected flips one row, or with shift every row from the last clicked one to it.
+  function toggleSelected(node: DriveNode, range: boolean) {
+    const ids = listing.items.map((item) => item.id);
+    const from = anchorId.current ? ids.indexOf(anchorId.current) : -1;
+    setSelected((current) => {
+      const next = new Set(current);
+      if (range && from >= 0) {
+        const to = ids.indexOf(node.id);
+        const select = !current.has(node.id);
+        for (const id of ids.slice(Math.min(from, to), Math.max(from, to) + 1)) {
+          if (select) next.add(id);
+          else next.delete(id);
+        }
+      } else if (next.has(node.id)) {
+        next.delete(node.id);
+      } else {
+        next.add(node.id);
+      }
+      return next;
+    });
+    anchorId.current = node.id;
+  }
+
+  const verbs: Record<DriveBatchAction, string> = { trash: '移到回收站', move: '移动', copy: '复制' };
+
+  // runBatch applies action to nodes and reports how it went. Failed nodes stay selected.
+  async function runBatch(action: DriveBatchAction, nodes: DriveNode[], targetId = '') {
+    setPicking(null);
+    if (nodes.length === 0) return;
+    setBusy(true);
     try {
-      await updateDriveNode(node.id, { parentId: targetId });
-      onToast('已移动');
-      void load();
+      const result = await batchDrive(action, nodes.map((node) => node.id), targetId);
+      const verb = verbs[action];
+      if (result.failed.length === 0) {
+        onToast(nodes.length === 1 ? `已${verb}` : `已${verb} ${result.done} 项`);
+        exitSelecting();
+      } else {
+        const first = result.failed[0];
+        const what = first.name ? `“${first.name}”` : '';
+        onToast(
+          result.done > 0
+            ? `已${verb} ${result.done} 项，${result.failed.length} 项失败：${what}${first.error}`
+            : `${verb}失败：${what}${first.error}${result.failed.length > 1 ? ` 等 ${result.failed.length} 项` : ''}`,
+        );
+        setSelected(new Set(result.failed.map((failure) => failure.id)));
+      }
+      if (action === 'trash' && result.done > 0) {
+        const failed = new Set(result.failed.map((failure) => failure.id));
+        const trashed = new Set(nodes.filter((node) => !failed.has(node.id)).map((node) => node.id));
+        setResults((current) => current?.filter((entry) => !trashed.has(entry.id)) ?? null);
+      }
     } catch (err) {
-      onToast(err instanceof Error ? err.message : '移动失败');
+      onToast(err instanceof Error ? err.message : '操作失败');
+    } finally {
+      setBusy(false);
+      void load();
     }
+  }
+
+  function trashSelected(nodes: DriveNode[]) {
+    const folders = nodes.filter((node) => node.kind === 'folder').length;
+    const what = nodes.length === 1 ? `“${nodes[0].name}”` : `选中的 ${nodes.length} 项`;
+    const inside = folders > 0 ? '（文件夹连同其中所有内容）' : '';
+    if (!window.confirm(`把${what}${inside}移到回收站？30 天内可在回收站还原。`)) return;
+    void runBatch('trash', nodes);
   }
 
   function open(node: DriveNode) {
@@ -383,6 +473,11 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
   const searchActive = results !== null && search.trim() !== '';
   const items = searchActive ? results : listing.items;
   const rootLabel = scopeLabels[scope];
+  const canSelect = scope !== 'trash' && !searchActive && listing.items.length > 0;
+  const selectedNodes = listing.items.filter((item) => selected.has(item.id));
+  const allSelected = listing.items.length > 0 && selectedNodes.length === listing.items.length;
+  // Move and delete need every selected node to be the user's own; copy works on anything visible.
+  const selectedMine = selectedNodes.length > 0 ? selectedNodes.every((node) => node.owner === currentUser) : canEdit;
 
   function renderIcon(node: DriveNode) {
     if (node.kind === 'folder') return <div className="drive-icon folder"><FolderIcon /></div>;
@@ -395,10 +490,18 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
     const mine = node.owner === currentUser;
     const shared = node.visibility === 'shared' || node.sharedByParent;
     const menuOpen = openMenu === node.id;
+    const checked = selected.has(node.id);
     return (
-      <li key={node.id} className="drive-row">
+      <li key={node.id} className={`drive-row${selecting && checked ? ' selected' : ''}`}>
         <div className="drive-row-main">
-          <button type="button" className="drive-open" onClick={() => open(node)}>
+          <button
+            type="button"
+            className="drive-open"
+            onClick={(event) => (selecting ? toggleSelected(node, event.shiftKey) : open(node))}
+            role={selecting ? 'checkbox' : undefined}
+            aria-checked={selecting ? checked : undefined}
+          >
+            {selecting && <input type="checkbox" className="drive-check" checked={checked} readOnly tabIndex={-1} aria-hidden="true" />}
             {renderIcon(node)}
             <span className="drive-text">
               <span className="drive-name">{node.name}</span>
@@ -411,11 +514,13 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
               </span>
             </span>
           </button>
-          <button type="button" className="ghost drive-more" onClick={() => setOpenMenu(menuOpen ? null : node.id)} aria-expanded={menuOpen} aria-label={`${node.name} 的操作`}>
-            ⋯
-          </button>
+          {!selecting && (
+            <button type="button" className="ghost drive-more" onClick={() => setOpenMenu(menuOpen ? null : node.id)} aria-expanded={menuOpen} aria-label={`${node.name} 的操作`}>
+              ⋯
+            </button>
+          )}
         </div>
-        {menuOpen && (
+        {menuOpen && !selecting && (
           <div className="drive-actions">
             {node.kind === 'file' && node.url && (
               <a className="button secondary" href={node.url} download={node.name}>
@@ -430,13 +535,17 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
             {mine && (
               <>
                 <button type="button" className="secondary" onClick={() => void rename(node)}>重命名</button>
-                <button type="button" className="secondary" onClick={() => { setOpenMenu(null); setMoving(node); }}>移动</button>
+                <button type="button" className="secondary" onClick={() => { setOpenMenu(null); setPicking({ nodes: [node], action: 'move' }); }}>移动</button>
+                <button type="button" className="secondary" onClick={() => { setOpenMenu(null); setPicking({ nodes: [node], action: 'copy' }); }}>复制</button>
                 <button type="button" className="secondary" onClick={() => { setOpenMenu(null); setLinking(node); }}>外链</button>
                 <button type="button" className="secondary" onClick={() => void toggleShare(node)} disabled={node.sharedByParent && node.visibility !== 'shared'} title={node.sharedByParent ? '所在文件夹已共享' : undefined}>
                   {node.visibility === 'shared' ? '取消共享' : '共享给所有人'}
                 </button>
                 <button type="button" className="danger ghost" onClick={() => void remove(node)}>删除</button>
               </>
+            )}
+            {!mine && (
+              <button type="button" className="secondary" onClick={() => { setOpenMenu(null); setPicking({ nodes: [node], action: 'copy' }); }}>复制到我的网盘</button>
             )}
             {!mine && node.kind === 'folder' && <span className="hint">共享内容只读</span>}
           </div>
@@ -523,7 +632,41 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
         {(loading || searching) && <span className="hint">{searching ? '搜索中…' : '加载中…'}</span>}
       </nav>
 
+      {selecting ? (
+        <div className="drive-toolbar drive-select-bar" role="toolbar" aria-label="批量操作">
+          <label className="drive-select-all">
+            <input
+              type="checkbox"
+              checked={allSelected}
+              ref={(input) => {
+                if (input) input.indeterminate = selected.size > 0 && !allSelected;
+              }}
+              onChange={() => setSelected(allSelected ? new Set() : new Set(listing.items.map((item) => item.id)))}
+            />
+            <span>{selected.size > 0 ? `已选 ${selected.size} 项` : '全选'}</span>
+          </label>
+          {selectedMine && (
+            <button type="button" className="secondary" disabled={busy || selected.size === 0} onClick={() => setPicking({ nodes: selectedNodes, action: 'move' })}>
+              移动
+            </button>
+          )}
+          <button type="button" className="secondary" disabled={busy || selected.size === 0} onClick={() => setPicking({ nodes: selectedNodes, action: 'copy' })}>
+            {selectedMine ? '复制' : '复制到我的网盘'}
+          </button>
+          {selectedMine && (
+            <button type="button" className="danger ghost" disabled={busy || selected.size === 0} onClick={() => trashSelected(selectedNodes)}>
+              删除
+            </button>
+          )}
+          <button type="button" className="ghost" onClick={exitSelecting}>
+            完成
+          </button>
+        </div>
+      ) : (
       <div className="drive-toolbar">
+        {canSelect && (
+          <button type="button" className="secondary" onClick={() => setSelecting(true)}>多选</button>
+        )}
         {canEdit && (
           <>
             <button type="button" onClick={() => openPicker(fileInputRef)}>上传文件</button>
@@ -595,6 +738,7 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
           />
         )}
       </div>
+      )}
 
       {uploads.length > 0 && (
         <ul className="drive-uploads" aria-label="上传队列">
@@ -649,19 +793,27 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
       )}
 
       {linking && <DriveLinks node={linking === 'all' ? undefined : linking} onClose={() => setLinking(null)} onToast={onToast} />}
-      {moving && <MoveDialog node={moving} onCancel={() => setMoving(null)} onMove={(target) => void moveTo(moving, target)} />}
+      {picking && (
+        <FolderPicker
+          nodes={picking.nodes}
+          action={picking.action}
+          onCancel={() => setPicking(null)}
+          onPick={(target) => void runBatch(picking.action, picking.nodes, target)}
+        />
+      )}
     </section>
   );
 }
 
-type MoveProps = {
-  node: DriveNode;
+type FolderPickerProps = {
+  nodes: DriveNode[];
+  action: 'move' | 'copy';
   onCancel: () => void;
-  onMove: (targetFolderId: string) => void;
+  onPick: (targetFolderId: string) => void;
 };
 
-// MoveDialog browses the user's own folders to pick a destination.
-function MoveDialog({ node, onCancel, onMove }: MoveProps) {
+// FolderPicker browses the user's own folders to pick where to move or copy nodes.
+function FolderPicker({ nodes, action, onCancel, onPick }: FolderPickerProps) {
   const [folderId, setFolderId] = useState('');
   const [listing, setListing] = useState<DriveListing>(emptyListing);
   const [error, setError] = useState<string | null>(null);
@@ -677,12 +829,17 @@ function MoveDialog({ node, onCancel, onMove }: MoveProps) {
   }, [folderId]);
 
   // A folder cannot go inside itself.
-  const folders = listing.items.filter((item) => item.kind === 'folder' && item.id !== node.id);
+  const picked = new Set(nodes.map((node) => node.id));
+  const folders = listing.items.filter((item) => item.kind === 'folder' && !picked.has(item.id));
+  const verb = action === 'move' ? '移动' : '复制';
+  const title = nodes.length === 1 ? `${verb}“${nodes[0].name}”` : `${verb} ${nodes.length} 项`;
+  // Moving to where everything already is does nothing; a copy there gets a " (2)" name.
+  const alreadyHere = action === 'move' && nodes.every((node) => node.parentId === folderId);
   return (
     <div className="sheet-backdrop" onClick={onCancel}>
-      <div className="sheet" role="dialog" aria-modal="true" aria-label="移动到" onClick={(e) => e.stopPropagation()}>
+      <div className="sheet" role="dialog" aria-modal="true" aria-label={`${verb}到`} onClick={(e) => e.stopPropagation()}>
         <div className="sheet-header">
-          <h2>移动“{node.name}”</h2>
+          <h2>{title}</h2>
           <button type="button" className="secondary" onClick={onCancel}>取消</button>
         </div>
         <nav className="drive-breadcrumbs">
@@ -709,8 +866,8 @@ function MoveDialog({ node, onCancel, onMove }: MoveProps) {
             ))}
           </ul>
         )}
-        <button type="button" className="block" onClick={() => onMove(folderId)} disabled={folderId === node.parentId}>
-          移到这里
+        <button type="button" className="block" onClick={() => onPick(folderId)} disabled={alreadyHere}>
+          {action === 'move' ? '移到这里' : '复制到这里'}
         </button>
       </div>
     </div>

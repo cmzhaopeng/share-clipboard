@@ -727,6 +727,11 @@ label > span { display: block; color: var(--text-2); font-size: 14px; margin-bot
 .drive-list { list-style: none; margin: 0; padding: 0; display: grid; border: 1px solid var(--border); border-radius: var(--radius-l); background: var(--surface); overflow: hidden; }
 .drive-row { background: transparent; }
 .drive-row + .drive-row { border-top: 1px solid var(--border); }
+.drive-row.selected { background: color-mix(in srgb, var(--accent) 9%, var(--surface)); }
+.drive-check { flex: 0 0 auto; margin: 0; pointer-events: none; }
+.drive-select-bar { position: sticky; top: 0; z-index: 2; align-items: center; padding: 8px; margin: -4px; border-radius: var(--radius); background: var(--surface-2); }
+.drive-select-all { display: flex; align-items: center; gap: 8px; flex: 1 1 100%; min-height: 36px; padding: 0 4px; font-size: 15px; font-variant-numeric: tabular-nums; cursor: pointer; }
+.drive-select-all > span { margin: 0; color: var(--text); font-size: 15px; }
 .drive-row-main { display: flex; align-items: center; min-width: 0; }
 .drive-open {
   flex: 1 1 auto;
@@ -788,6 +793,7 @@ label > span { display: block; color: var(--text-2); font-size: 14px; margin-bot
   .view-switch { max-width: 360px; }
   .drive-filter { flex: 0 1 280px; margin-left: auto; }
   .drive-toolbar > button { flex: 0 0 auto; }
+  .drive-select-all { flex: 1 1 auto; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
