@@ -136,14 +136,19 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
     setSelected(new Set());
   }, [scope, folderId]);
 
-  // Drop selected rows that left the folder (deleted or moved elsewhere, here or on another device).
+  const searchActive = results !== null && search.trim() !== '';
+  // The rows on screen: search results while searching, otherwise the folder (or bin).
+  const items = searchActive ? results : listing.items;
+
+  // Drop selected rows that left the view (deleted or moved elsewhere, here or on another
+  // device, or no longer matching the search).
   useEffect(() => {
     setSelected((current) => {
-      const present = new Set(listing.items.map((item) => item.id));
+      const present = new Set(items.map((item) => item.id));
       const kept = [...current].filter((id) => present.has(id));
       return kept.length === current.size ? current : new Set(kept);
     });
-  }, [listing]);
+  }, [items]);
 
   useEffect(() => {
     if (!selecting) return;
@@ -395,7 +400,7 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
 
   // toggleSelected flips one row, or with shift every row from the last clicked one to it.
   function toggleSelected(node: DriveNode, range: boolean) {
-    const ids = listing.items.map((item) => item.id);
+    const ids = items.map((item) => item.id);
     const from = anchorId.current ? ids.indexOf(anchorId.current) : -1;
     setSelected((current) => {
       const next = new Set(current);
@@ -416,7 +421,7 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
     anchorId.current = node.id;
   }
 
-  const verbs: Record<DriveBatchAction, string> = { trash: '移到回收站', move: '移动', copy: '复制' };
+  const verbs: Record<DriveBatchAction, string> = { trash: '移到回收站', move: '移动', copy: '复制', restore: '还原', purge: '彻底删除' };
 
   // runBatch applies action to nodes and reports how it went. Failed nodes stay selected.
   async function runBatch(action: DriveBatchAction, nodes: DriveNode[], targetId = '') {
@@ -460,6 +465,12 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
     void runBatch('trash', nodes);
   }
 
+  function purgeSelected(nodes: DriveNode[]) {
+    const what = nodes.length === 1 ? `“${nodes[0].name}”` : `选中的 ${nodes.length} 项`;
+    if (!window.confirm(`彻底删除${what}？此操作无法恢复。`)) return;
+    void runBatch('purge', nodes);
+  }
+
   function open(node: DriveNode) {
     setOpenMenu(null);
     if (node.kind === 'folder') {
@@ -470,12 +481,10 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
     }
   }
 
-  const searchActive = results !== null && search.trim() !== '';
-  const items = searchActive ? results : listing.items;
   const rootLabel = scopeLabels[scope];
-  const canSelect = scope !== 'trash' && !searchActive && listing.items.length > 0;
-  const selectedNodes = listing.items.filter((item) => selected.has(item.id));
-  const allSelected = listing.items.length > 0 && selectedNodes.length === listing.items.length;
+  const canSelect = items.length > 0;
+  const selectedNodes = items.filter((item) => selected.has(item.id));
+  const allSelected = items.length > 0 && selectedNodes.length === items.length;
   // Move and delete need every selected node to be the user's own; copy works on anything visible.
   const selectedMine = selectedNodes.length > 0 ? selectedNodes.every((node) => node.owner === currentUser) : canEdit;
 
@@ -555,24 +564,37 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
   }
 
   function renderTrashNode(node: DriveNode) {
+    const checked = selected.has(node.id);
+    const details = (
+      <>
+        {selecting && <input type="checkbox" className="drive-check" checked={checked} readOnly tabIndex={-1} aria-hidden="true" />}
+        {renderIcon(node)}
+        <span className="drive-text">
+          <span className="drive-name">{node.name}</span>
+          <span className="drive-meta">
+            {nodeSizeLabel(node)}
+            删除于 {node.trashedAt ? formatTime(node.trashedAt) : ''} · 原位置 {node.location || '我的网盘'}
+          </span>
+        </span>
+      </>
+    );
     return (
-      <li key={node.id} className="drive-row">
+      <li key={node.id} className={`drive-row${selecting && checked ? ' selected' : ''}`}>
         <div className="drive-row-main">
-          <div className="drive-open static">
-            {renderIcon(node)}
-            <span className="drive-text">
-              <span className="drive-name">{node.name}</span>
-              <span className="drive-meta">
-                {nodeSizeLabel(node)}
-                删除于 {node.trashedAt ? formatTime(node.trashedAt) : ''} · 原位置 {node.location || '我的网盘'}
-              </span>
-            </span>
+          {selecting ? (
+            <button type="button" className="drive-open" onClick={(event) => toggleSelected(node, event.shiftKey)} role="checkbox" aria-checked={checked}>
+              {details}
+            </button>
+          ) : (
+            <div className="drive-open static">{details}</div>
+          )}
+        </div>
+        {!selecting && (
+          <div className="drive-actions">
+            <button type="button" className="secondary" onClick={() => void restore(node)}>还原</button>
+            <button type="button" className="danger ghost" onClick={() => void purge(node)}>彻底删除</button>
           </div>
-        </div>
-        <div className="drive-actions">
-          <button type="button" className="secondary" onClick={() => void restore(node)}>还原</button>
-          <button type="button" className="danger ghost" onClick={() => void purge(node)}>彻底删除</button>
-        </div>
+        )}
       </li>
     );
   }
@@ -641,26 +663,49 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
               ref={(input) => {
                 if (input) input.indeterminate = selected.size > 0 && !allSelected;
               }}
-              onChange={() => setSelected(allSelected ? new Set() : new Set(listing.items.map((item) => item.id)))}
+              onChange={() => setSelected(allSelected ? new Set() : new Set(items.map((item) => item.id)))}
             />
             <span>{selected.size > 0 ? `已选 ${selected.size} 项` : '全选'}</span>
           </label>
-          {selectedMine && (
-            <button type="button" className="secondary" disabled={busy || selected.size === 0} onClick={() => setPicking({ nodes: selectedNodes, action: 'move' })}>
-              移动
-            </button>
-          )}
-          <button type="button" className="secondary" disabled={busy || selected.size === 0} onClick={() => setPicking({ nodes: selectedNodes, action: 'copy' })}>
-            {selectedMine ? '复制' : '复制到我的网盘'}
-          </button>
-          {selectedMine && (
-            <button type="button" className="danger ghost" disabled={busy || selected.size === 0} onClick={() => trashSelected(selectedNodes)}>
-              删除
-            </button>
+          {scope === 'trash' ? (
+            <>
+              <button type="button" className="secondary" disabled={busy || selected.size === 0} onClick={() => void runBatch('restore', selectedNodes)}>
+                还原
+              </button>
+              <button type="button" className="danger ghost" disabled={busy || selected.size === 0} onClick={() => purgeSelected(selectedNodes)}>
+                彻底删除
+              </button>
+            </>
+          ) : (
+            <>
+              {selectedMine && (
+                <button type="button" className="secondary" disabled={busy || selected.size === 0} onClick={() => setPicking({ nodes: selectedNodes, action: 'move' })}>
+                  移动
+                </button>
+              )}
+              <button type="button" className="secondary" disabled={busy || selected.size === 0} onClick={() => setPicking({ nodes: selectedNodes, action: 'copy' })}>
+                {selectedMine ? '复制' : '复制到我的网盘'}
+              </button>
+              {selectedMine && (
+                <button type="button" className="danger ghost" disabled={busy || selected.size === 0} onClick={() => trashSelected(selectedNodes)}>
+                  删除
+                </button>
+              )}
+            </>
           )}
           <button type="button" className="ghost" onClick={exitSelecting}>
             完成
           </button>
+          {searchActive && (
+            <input
+              className="drive-filter"
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label="搜索"
+              enterKeyHint="search"
+            />
+          )}
         </div>
       ) : (
       <div className="drive-toolbar">

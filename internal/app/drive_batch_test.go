@@ -135,3 +135,44 @@ func TestDriveBatchMoveCopyTrash(t *testing.T) {
 		}
 	}
 }
+
+func TestDriveBatchRestorePurge(t *testing.T) {
+	_, server, dataDir := newTestServer(t)
+	owner := loggedInClient(t, server.URL, "tester", "secret-pass")
+	upsertUser(t, owner, server.URL, "alice", "alice-pass-123", false)
+	alice := loggedInClient(t, server.URL, "alice", "alice-pass-123")
+
+	code, raw := driveDo(t, owner, http.MethodPost, server.URL+"/api/drive/folders", `{"parentId":"","name":"box"}`)
+	box := mustDriveNode(t, code, raw, http.StatusCreated)
+	a := uploadToDrive(t, owner, server.URL, box.ID, "a.txt", []byte("aaa"))
+	b := uploadToDrive(t, owner, server.URL, box.ID, "b.txt", []byte("bbb"))
+	c := uploadToDrive(t, owner, server.URL, "", "c.txt", []byte("ccc"))
+	if res := driveBatch(t, owner, server.URL, "trash", "", a.ID, b.ID, c.ID); res.Done != 3 {
+		t.Fatalf("trash = %+v", res)
+	}
+	// A new a.txt takes the name, so restoring the old one renames it.
+	uploadToDrive(t, owner, server.URL, box.ID, "a.txt", []byte("new"))
+
+	if res := driveBatch(t, alice, server.URL, "restore", "", a.ID); res.Done != 0 {
+		t.Fatalf("alice restore = %+v", res)
+	}
+	if res := driveBatch(t, alice, server.URL, "purge", "", a.ID); res.Done != 0 {
+		t.Fatalf("alice purge = %+v", res)
+	}
+	if res := driveBatch(t, owner, server.URL, "restore", "", a.ID, b.ID, box.ID); res.Done != 2 || len(res.Failed) != 1 || res.Failed[0].ID != box.ID {
+		t.Fatalf("restore = %+v", res)
+	}
+	if got := driveNames(driveList(t, owner, server.URL, "folder="+box.ID)); got != "a (2).txt,a.txt,b.txt" {
+		t.Fatalf("box after restore = %s", got)
+	}
+
+	if res := driveBatch(t, owner, server.URL, "purge", "", c.ID); res.Done != 1 {
+		t.Fatalf("purge = %+v", res)
+	}
+	if got := driveList(t, owner, server.URL, "scope=trash"); len(got.Items) != 0 {
+		t.Fatalf("trash after purge = %+v", got.Items)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "files", "drive", c.StoredName)); !os.IsNotExist(err) {
+		t.Fatalf("purged file still on disk: %v", err)
+	}
+}

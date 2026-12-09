@@ -122,31 +122,7 @@ func (a *App) restoreDriveNode(w http.ResponseWriter, r *http.Request, user auth
 		return
 	}
 	a.mu.Lock()
-	node, err := func() (DriveNode, error) {
-		node, _, err := a.ownedDriveNodeLocked(body.ID, user)
-		if err != nil {
-			return DriveNode{}, err
-		}
-		if node.TrashedAt == "" {
-			return DriveNode{}, newBadItemRequest("不在回收站中")
-		}
-		if _, err := a.ownedDriveFolderLocked(node.ParentID, user); err != nil {
-			node.ParentID = ""
-		}
-		if node.Name, err = a.freeDriveNameLocked(node.Owner, node.ParentID, node.Name); err != nil {
-			return DriveNode{}, err
-		}
-		if _, err := a.db.Exec(`UPDATE drive_nodes SET trashed_at = '', parent_id = ?, name = ? WHERE id = ?`, node.ParentID, node.Name, node.ID); err != nil {
-			return DriveNode{}, err
-		}
-		chain, err := a.driveChainLocked(node.ID)
-		if err != nil {
-			return DriveNode{}, err
-		}
-		restored := chain[len(chain)-1]
-		restored.Location = chainLocation(chain[:len(chain)-1])
-		return restored, nil
-	}()
+	node, err := a.restoreDriveNodeLocked(body.ID, user)
 	a.mu.Unlock()
 	if err != nil {
 		writeDriveError(w, err)
@@ -159,6 +135,33 @@ func (a *App) restoreDriveNode(w http.ResponseWriter, r *http.Request, user auth
 		a.events.publishDrive(user.Username)
 	}
 	writeJSON(w, http.StatusOK, node)
+}
+
+// restoreDriveNodeLocked does restoreDriveNode's work and returns the restored node with its Location.
+func (a *App) restoreDriveNodeLocked(id string, user authUser) (DriveNode, error) {
+	node, _, err := a.ownedDriveNodeLocked(id, user)
+	if err != nil {
+		return DriveNode{}, err
+	}
+	if node.TrashedAt == "" {
+		return node, newBadItemRequest("不在回收站中")
+	}
+	if _, err := a.ownedDriveFolderLocked(node.ParentID, user); err != nil {
+		node.ParentID = ""
+	}
+	if node.Name, err = a.freeDriveNameLocked(node.Owner, node.ParentID, node.Name); err != nil {
+		return node, err
+	}
+	if _, err := a.db.Exec(`UPDATE drive_nodes SET trashed_at = '', parent_id = ?, name = ? WHERE id = ?`, node.ParentID, node.Name, node.ID); err != nil {
+		return node, err
+	}
+	chain, err := a.driveChainLocked(node.ID)
+	if err != nil {
+		return node, err
+	}
+	restored := chain[len(chain)-1]
+	restored.Location = chainLocation(chain[:len(chain)-1])
+	return restored, nil
 }
 
 func (a *App) emptyDriveTrash(w http.ResponseWriter, user authUser) {

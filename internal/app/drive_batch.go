@@ -14,10 +14,11 @@ import (
 
 // Batch operations on several drive nodes at once, as picked in the web UI's 多选 mode:
 //
-//	POST /api/drive/batch {"action":"trash"|"move"|"copy","ids":[...],"targetId":""}
+//	POST /api/drive/batch {"action":"trash"|"move"|"copy"|"restore"|"purge","ids":[...],"targetId":""}
 //
 // trash and move work on the user's own nodes, exactly like DELETE and PATCH {"parentId"}
-// on each one. copy duplicates nodes the user can see (their own, or shared ones) into a
+// on each one; restore and purge work on the user's own nodes in the recycle bin like
+// POST /api/drive/restore and DELETE ?permanent=1. copy duplicates nodes the user can see (their own, or shared ones) into a
 // folder of their own, folders with everything in them; the copies are private, get a
 // " (2)" suffix when the name is taken and carry no public links. Stored files are
 // hard-linked, so a copy takes no extra disk space until one side is deleted.
@@ -70,6 +71,8 @@ func (a *App) batchDrive(w http.ResponseWriter, r *http.Request, user authUser) 
 		return
 	}
 	target := strings.TrimSpace(body.TargetID)
+	// Stored files of purged nodes, removed from disk once the lock is released.
+	var purged []string
 	var op func(id string) (string, error)
 	switch body.Action {
 	case "trash":
@@ -79,6 +82,24 @@ func (a *App) batchDrive(w http.ResponseWriter, r *http.Request, user authUser) 
 	case "copy":
 		budget := maxDriveCopyNodes
 		op = func(id string) (string, error) { return a.copyDriveNodeLocked(r, id, target, user, &budget) }
+	case "restore":
+		op = func(id string) (string, error) {
+			node, err := a.restoreDriveNodeLocked(id, user)
+			return node.Name, err
+		}
+	case "purge":
+		op = func(id string) (string, error) {
+			node, _, err := a.ownedDriveNodeLocked(id, user)
+			if err != nil {
+				return "", err
+			}
+			stored, err := a.purgeDriveSubtreesLocked([]string{node.ID})
+			if err != nil {
+				return node.Name, err
+			}
+			purged = append(purged, stored...)
+			return node.Name, nil
+		}
 	default:
 		writeDriveError(w, newBadItemRequest("未知操作"))
 		return
@@ -100,6 +121,7 @@ func (a *App) batchDrive(w http.ResponseWriter, r *http.Request, user authUser) 
 		result.Done++
 	}
 	a.mu.Unlock()
+	a.removeDriveFiles(purged)
 	if result.Done > 0 {
 		// Trash and move can change what others see in shared folders; copies land in the
 		// user's own folder, which may itself be shared.
