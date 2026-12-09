@@ -27,6 +27,7 @@ import (
 //	POST   /api/drive/save      {"parentId","itemId","storedName"}  copy a clipboard attachment
 //	PATCH  /api/drive/nodes/ID  {"name"} | {"parentId"} | {"visibility"}
 //	DELETE /api/drive/nodes/ID  move to the recycle bin (?permanent=1 deletes for good)
+//	POST   /api/drive/batch     {"action":"trash"|"move"|"copy","ids","targetId"}  several nodes at once (drive_batch.go)
 //	GET    /api/drive/list?scope=trash      the recycle bin; POST /api/drive/restore {"id"}; DELETE /api/drive/trash empties it
 //	GET    /api/drive/search?scope=mine|shared&q=TEXT   names matching anywhere in the drive
 //	GET    /api/drive/zip/ID                a folder and everything in it as a .zip
@@ -206,6 +207,27 @@ func (a *App) ownedDriveFolderLocked(parentID string, user authUser) (DriveNode,
 	return parent, nil
 }
 
+// checkDriveTargetLocked checks that target is a folder the user owns ("" is their root)
+// and that it is not nodeID itself or below it, so nodeID can be moved or copied there.
+func (a *App) checkDriveTargetLocked(nodeID, target string, user authUser, insideMessage string) error {
+	if _, err := a.ownedDriveFolderLocked(target, user); err != nil {
+		return err
+	}
+	if target == "" {
+		return nil
+	}
+	chain, err := a.driveChainLocked(target)
+	if err != nil {
+		return err
+	}
+	for _, ancestor := range chain {
+		if ancestor.ID == nodeID {
+			return newBadItemRequest(insideMessage)
+		}
+	}
+	return nil
+}
+
 func cleanDriveName(raw string) (string, error) {
 	name := strings.TrimSpace(raw)
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
@@ -298,6 +320,12 @@ func (a *App) handleDrive(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.createDriveFile(w, r, user)
+	case path == "batch":
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, http.MethodPost)
+			return
+		}
+		a.batchDrive(w, r, user)
 	case path == "search":
 		if r.Method != http.MethodGet {
 			methodNotAllowed(w, http.MethodGet)
@@ -713,19 +741,8 @@ func (a *App) updateDriveNode(w http.ResponseWriter, r *http.Request, user authU
 		}
 		if body.ParentID != nil && *body.ParentID != node.ParentID {
 			target := strings.TrimSpace(*body.ParentID)
-			if _, err := a.ownedDriveFolderLocked(target, user); err != nil {
+			if err := a.checkDriveTargetLocked(node.ID, target, user, "不能移动到自身或其子文件夹中"); err != nil {
 				return DriveNode{}, err
-			}
-			if target != "" {
-				chain, err := a.driveChainLocked(target)
-				if err != nil {
-					return DriveNode{}, err
-				}
-				for _, ancestor := range chain {
-					if ancestor.ID == node.ID {
-						return DriveNode{}, newBadItemRequest("不能移动到自身或其子文件夹中")
-					}
-				}
 			}
 			node.ParentID = target
 		}

@@ -224,6 +224,18 @@ export function deleteDriveNode(id: string, permanent = false): Promise<void> {
   return request<void>(`/api/drive/nodes/${encodeURIComponent(id)}${permanent ? '?permanent=1' : ''}`, { method: 'DELETE' });
 }
 
+export type DriveBatchAction = 'trash' | 'move' | 'copy';
+
+export type DriveBatchResult = {
+  done: number;
+  failed: { id: string; name: string; error: string }[];
+};
+
+// batchDrive trashes, moves or copies several nodes; each succeeds or fails on its own.
+export function batchDrive(action: DriveBatchAction, ids: string[], targetId = ''): Promise<DriveBatchResult> {
+  return postJSON<DriveBatchResult>('/api/drive/batch', { action, ids, targetId });
+}
+
 export function restoreDriveNode(id: string): Promise<DriveNode> {
   return postJSON<DriveNode>('/api/drive/restore', { id });
 }

@@ -57,6 +57,7 @@ Shared Clipboard is designed for the simple case of moving content between your 
 
 ### Drive (网盘)
 - Per-user folder tree next to the clipboard ("剪贴板 | 网盘" switch): upload, new folder, rename, move, delete
+- 多选 (multi-select) in any folder: tick items (全选 for all, shift-click for a range) and move, copy or delete them together; copying a folder copies everything in it, and shared items can be copied into your own drive. Copies share the stored file on disk, so they take no extra space
 - Upload whole folders ("上传文件夹" or drag a folder in): subfolders are recreated, a folder whose name already exists is merged into, and .DS_Store / Thumbs.db / desktop.ini are skipped
 - Search by name across the whole drive (own files, or everything shared), each result showing its folder path
 - Every folder shows how many files it holds and the space they take on the server ("12 个文件 · 3.4 MB"), counting subfolders and leaving out what is in the recycle bin; the folder you are in shows the same next to its path
