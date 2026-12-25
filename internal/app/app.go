@@ -49,6 +49,9 @@ type App struct {
 	linkLimit loginLimiter
 
 	uploadLocks uploadLocks
+
+	// diskFree reports the free bytes of the file system holding a path; tests replace it.
+	diskFree func(path string) (int64, bool)
 }
 
 type loginRequest struct {
@@ -136,7 +139,7 @@ func New(cfg Config) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	application := &App{cfg: cfg, mux: http.NewServeMux(), db: db, events: newEventHub()}
+	application := &App{cfg: cfg, mux: http.NewServeMux(), db: db, events: newEventHub(), diskFree: diskFree}
 	if err := application.initDatabase(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -1076,6 +1079,9 @@ func (a *App) deleteUser(username string) error {
 	if _, err := a.db.Exec(`DELETE FROM drive_links WHERE owner = ?`, trimmedUsername); err != nil {
 		return err
 	}
+	if _, err := a.db.Exec(`DELETE FROM drive_backups WHERE owner = ?`, trimmedUsername); err != nil {
+		return err
+	}
 	_, err = a.db.Exec(`DELETE FROM sessions WHERE username = ?`, trimmedUsername)
 	return err
 }
@@ -1188,6 +1194,17 @@ func (a *App) initDatabase() error {
 			downloads INTEGER NOT NULL DEFAULT 0,
 			created_at TEXT NOT NULL
 		);`,
+		// Every file a photo backup has ever stored (drive_backup.go). Rows stay when the file is
+		// deleted from the drive, so a backup does not bring back what the user threw away.
+		`CREATE TABLE IF NOT EXISTS drive_backups (
+			owner TEXT NOT NULL,
+			hash TEXT NOT NULL,
+			alias TEXT NOT NULL DEFAULT '',
+			taken_on TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			PRIMARY KEY (owner, hash)
+		);`,
+		`CREATE INDEX IF NOT EXISTS drive_backups_alias ON drive_backups(owner, alias);`,
 		`CREATE INDEX IF NOT EXISTS drive_links_owner ON drive_links(owner);`,
 		`CREATE INDEX IF NOT EXISTS drive_links_node ON drive_links(node_id);`,
 	}
@@ -1210,6 +1227,12 @@ func (a *App) initDatabase() error {
 		return err
 	}
 	if _, err := a.db.Exec(`ALTER TABLE items ADD COLUMN source_name TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+		return err
+	}
+	if _, err := a.db.Exec(`ALTER TABLE drive_nodes ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+		return err
+	}
+	if _, err := a.db.Exec(`CREATE INDEX IF NOT EXISTS drive_nodes_hash ON drive_nodes(owner, content_hash)`); err != nil {
 		return err
 	}
 	if _, err := a.db.Exec(`UPDATE users SET updated_at = COALESCE(NULLIF(updated_at, ''), created_at, ?)`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {

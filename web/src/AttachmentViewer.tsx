@@ -31,6 +31,7 @@ export default function AttachmentViewer({ attachment, onClose, onToast }: Props
   const [text, setText] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [unplayable, setUnplayable] = useState(false);
 
   useEffect(() => {
     if (attachment.size > AUTO_FETCH_LIMIT) return;
@@ -92,7 +93,17 @@ export default function AttachmentViewer({ attachment, onClose, onToast }: Props
 
       <div className={`viewer-body viewer-${kind}`}>
         {kind === 'image' && <img src={attachment.previewUrl || attachment.inlineUrl} alt={attachment.name} />}
-        {kind === 'video' && <video src={attachment.inlineUrl} controls playsInline preload="metadata" />}
+        {kind === 'video' && (
+          <video
+            src={attachment.inlineUrl}
+            controls
+            playsInline
+            preload="metadata"
+            onError={() => setUnplayable(true)}
+            // A codec the browser lacks (HEVC from iPhones) may play as sound without a picture.
+            onLoadedMetadata={(event) => setUnplayable(event.currentTarget.videoWidth === 0)}
+          />
+        )}
         {kind === 'audio' && <audio src={attachment.inlineUrl} controls preload="metadata" />}
         {kind === 'pdf' && <iframe src={attachment.inlineUrl} title={attachment.name} />}
         {kind === 'text' && (
@@ -109,6 +120,8 @@ export default function AttachmentViewer({ attachment, onClose, onToast }: Props
 
       <div className="viewer-bar viewer-bottom">
         {loadError && kind !== 'text' && <span className="viewer-error">{loadError}</span>}
+        {unplayable && <span className="viewer-error">这个浏览器放不了这种视频，请点“{shareLabel}”保存后再看</span>}
+        {kind === 'image' && !attachment.inlineUrl && <span className="hint">这里显示的是预览图，“{shareLabel}”得到的是 {fileExtension(attachment.name)} 原图</span>}
         {kind === 'pdf' && isIOS && <span className="hint">若只显示首页，可通过“分享”在“文件”中打开</span>}
         <div className="viewer-actions">
           {attachment.inlineUrl && !isStandalone() && (

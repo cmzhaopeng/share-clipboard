@@ -24,3 +24,20 @@ export function formatTime(iso: string): string {
   const day = `${date.getMonth() + 1}月${date.getDate()}日`;
   return date.getFullYear() === now.getFullYear() ? `${day} ${time}` : `${date.getFullYear()}年${day} ${time}`;
 }
+
+// formatDuration rounds the way people talk about waiting: "不到 1 分钟", "约 25 分钟", "约 2 小时 10 分钟".
+export function formatDuration(seconds: number): string {
+  if (seconds < 60) return '不到 1 分钟';
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `约 ${minutes} 分钟`;
+  const rest = Math.round((minutes % 60) / 10) * 10;
+  const hours = Math.floor(minutes / 60) + (rest === 60 ? 1 : 0);
+  return rest % 60 === 0 ? `约 ${hours} 小时` : `约 ${hours} 小时 ${rest} 分钟`;
+}
+
+// formatDay turns "2026-12-25" into "12月25日", with the year when it is not this one.
+export function formatDay(day: string): string {
+  const [year, month, date] = day.split('-').map(Number);
+  const short = `${month}月${date}日`;
+  return year === new Date().getFullYear() ? short : `${year}年${short}`;
+}

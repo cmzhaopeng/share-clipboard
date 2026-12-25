@@ -20,7 +20,7 @@ export function isStandalone(): boolean {
 export const isIOS =
   /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
-const isMobile = isIOS || /Android/i.test(navigator.userAgent);
+export const isMobile = isIOS || /Android/i.test(navigator.userAgent);
 
 // Only phones get "分享": desktop share sheets (Windows, macOS) are rarely what people want and refuse
 // many file types anyway, so computers always download.
@@ -95,7 +95,9 @@ export async function copyAttachment(attachment: Attachment): Promise<void> {
     // ClipboardItem is created synchronously inside the tap with a *promise* of the data:
     // Safari only allows clipboard writes during the user gesture, but lets the data arrive later.
     const type = kind === 'image' ? 'image/png' : 'text/plain';
-    const data = loadAttachmentFile(attachment).then((file) => (kind === 'image' ? toPngBlob(file) : new Blob([file], { type: 'text/plain' })));
+    // A photo browsers cannot show (HEIC) is copied from its JPEG preview.
+    const source = kind === 'image' && !attachment.inlineUrl ? { ...attachment, url: attachment.previewUrl ?? '', mimeType: 'image/jpeg' } : attachment;
+    const data = loadAttachmentFile(source).then((file) => (kind === 'image' ? toPngBlob(file) : new Blob([file], { type: 'text/plain' })));
     await navigator.clipboard.write([new ClipboardItem({ [type]: data })]);
     return;
   }
