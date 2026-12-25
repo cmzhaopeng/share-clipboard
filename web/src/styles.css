@@ -636,6 +636,8 @@ label > span { display: block; color: var(--text-2); font-size: 14px; margin-bot
 .viewer-actions { display: flex; gap: 8px; margin-left: auto; }
 .viewer-error { color: var(--danger-text); font-size: 13px; }
 .viewer-body { flex: 1 1 auto; min-height: 0; display: grid; place-items: center; overflow: auto; -webkit-overflow-scrolling: touch; }
+/* A row as high as the viewer: the max-height below has no effect in one that grows with the picture. */
+.viewer-body.viewer-image, .viewer-body.viewer-video { grid-template-rows: minmax(0, 1fr); }
 .viewer-body img, .viewer-body video { max-width: 100%; max-height: 100%; object-fit: contain; }
 .viewer-body audio { width: min(480px, 90%); }
 .viewer-pdf { place-items: stretch; }
@@ -706,13 +708,16 @@ label > span { display: block; color: var(--text-2); font-size: 14px; margin-bot
    ========================================================================== */
 .view-switch { margin-bottom: 14px; }
 .view-switch button { min-height: 38px; }
-.drive-layout { display: grid; }
+.drive-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .drive-card { padding: 14px; display: grid; gap: 12px; min-width: 0; transition: border-color 0.15s, background-color 0.15s; }
 .drive-card.dragging { border-color: var(--accent); border-style: dashed; background: color-mix(in srgb, var(--accent) 5%, var(--surface)); }
 .drive-breadcrumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; font-size: 15px; min-width: 0; }
 .drive-crumb { display: inline-flex; align-items: center; gap: 2px; color: var(--text-3); min-width: 0; }
 .drive-breadcrumbs .link-button { min-height: 32px; padding: 4px 6px; border-radius: var(--radius-s); color: var(--text-2); max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drive-breadcrumbs .link-button:disabled { color: var(--text); font-weight: 600; opacity: 1; cursor: default; }
+/* Appears only when loading takes a moment, so frequent reloads (photo backup) do not flicker. */
+.drive-loading { animation: appear 0.15s 0.4s backwards; }
+@keyframes appear { from { opacity: 0; } }
 .drive-folder-summary { margin-left: 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (hover: hover) {
   .drive-breadcrumbs .link-button:hover:not(:disabled) { background: var(--surface-2); color: var(--text); text-decoration: none; }
@@ -773,6 +778,31 @@ label > span { display: block; color: var(--text-2); font-size: 14px; margin-bot
 .drive-upload-error { font-size: 12.5px; color: var(--danger-text); }
 .drive-upload-actions { display: flex; gap: 6px; }
 .drive-upload-actions button { flex: 1 1 0; min-height: 34px; padding: 4px 10px; font-size: 14px; }
+
+/* Photo backup */
+.backup-card { padding: 14px; display: grid; gap: 10px; }
+.backup-card p { margin: 0; }
+.backup-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; }
+.backup-head .hint { font-variant-numeric: tabular-nums; }
+.backup-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.backup-actions button { flex: 1 1 0; white-space: nowrap; }
+.backup-progress { display: grid; gap: 8px; padding: 12px; border-radius: var(--radius); background: var(--surface-2); font-variant-numeric: tabular-nums; }
+.backup-progress.done { background: var(--success-soft); }
+.backup-progress.incomplete { background: var(--danger-soft); }
+.backup-progress .progress-track { height: 8px; }
+.backup-progress.paused .progress-fill { background: var(--warning); }
+.backup-progress .backup-actions button { min-height: 38px; padding: 6px 12px; font-size: 15px; }
+.backup-title { display: flex; justify-content: space-between; gap: 10px; }
+.backup-line { font-size: 14px; }
+.backup-files { font-size: 12.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.backup-note { padding: 8px 10px; border-radius: var(--radius-s); background: var(--warning-soft); font-size: 14px; }
+.backup-note .link-button { min-height: 0; padding: 0 4px; font-size: inherit; }
+.backup-tips, .backup-failed { font-size: 14px; }
+.backup-tips summary { color: var(--text-2); }
+.backup-tips summary, .backup-failed summary { cursor: pointer; border-radius: var(--radius-s); }
+.backup-tips ul, .backup-failed ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 6px; }
+.backup-failed summary { color: var(--danger-text); font-weight: 600; }
+.backup-failed ul { max-height: 240px; overflow-y: auto; overflow-wrap: anywhere; }
 
 /* ==========================================================================
    Larger screens

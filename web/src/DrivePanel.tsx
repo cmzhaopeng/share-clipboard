@@ -18,6 +18,7 @@ import {
   type DriveScope,
 } from './api';
 import { fileExtension } from './AttachmentViewer';
+import BackupPanel from './BackupPanel';
 import DriveLinks from './DriveLinks';
 import { pickedFromDrop, pickedFromFolderInput, supportsFolderPicker, type Picked, type PickedFile } from './dropFiles';
 import { attachmentKind, isIOS } from './fileActions';
@@ -600,6 +601,8 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
   }
 
   return (
+    <>
+    {scope === 'mine' && !folderId && <BackupPanel currentUser={currentUser} />}
     <section
       className={`card drive-card${dragging ? ' dragging' : ''}`}
       onDragOver={(event) => {
@@ -651,7 +654,7 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
           </span>
         ))}
         {folder && folderSummary(folder) && <span className="hint drive-folder-summary">{folderSummary(folder)}</span>}
-        {(loading || searching) && <span className="hint">{searching ? '搜索中…' : '加载中…'}</span>}
+        {(loading || searching) && <span className="hint drive-loading">{searching ? '搜索中…' : '加载中…'}</span>}
       </nav>
 
       {selecting ? (
@@ -847,6 +850,7 @@ export default function DrivePanel({ currentUser, reloadKey, onToast, onOpenFile
         />
       )}
     </section>
+    </>
   );
 }
 

@@ -25,6 +25,7 @@ import (
 //	POST   /api/drive/folders/ensure {"parentId","path":"a/b/c"}  folder upload: reuse or create each level
 //	POST   /api/drive/files     {"parentId","uploadId"}    finished upload → file node
 //	POST   /api/drive/save      {"parentId","itemId","storedName"}  copy a clipboard attachment
+//	GET    /api/drive/backup, POST /api/drive/backup/check, /api/drive/backup/files  photo backup (drive_backup.go)
 //	PATCH  /api/drive/nodes/ID  {"name"} | {"parentId"} | {"visibility"}
 //	DELETE /api/drive/nodes/ID  move to the recycle bin (?permanent=1 deletes for good)
 //	POST   /api/drive/batch     {"action":"trash"|"move"|"copy","ids","targetId"}  several nodes at once (drive_batch.go)
@@ -64,6 +65,9 @@ type DriveNode struct {
 	UpdatedAt      time.Time `json:"updatedAt"`
 	StoredName     string    `json:"storedName,omitempty"`
 	TrashedAt      string    `json:"trashedAt,omitempty"`
+	// ContentHash identifies the file's contents for photo backups (see driveContentHash);
+	// "" until something needed it.
+	ContentHash string `json:"-"`
 	// Location is the folder path ("a/b") shown for search results and recycle-bin entries.
 	Location   string `json:"location,omitempty"`
 	URL        string `json:"url,omitempty"`
@@ -89,12 +93,12 @@ func (n *DriveNode) sharedEffective() bool {
 	return n.Visibility == visibilityShared || n.SharedByParent
 }
 
-func (n *DriveNode) fillURLs() {
+func (a *App) fillDriveURLs(n *DriveNode) {
 	if n.Kind != driveFile {
 		return
 	}
 	n.URL = "/api/drive/files/" + n.ID
-	if isSafePreviewMimeType(n.MimeType) {
+	if isSafePreviewMimeType(n.MimeType) || a.hasDrivePreview(n) {
 		n.PreviewURL = "/api/drive/previews/" + n.ID
 	}
 	if _, ok := inlineContentType(n.MimeType); ok {
@@ -106,12 +110,12 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-const driveColumns = `id, owner, parent_id, kind, name, size, mime_type, stored_name, visibility, created_at, updated_at, trashed_at`
+const driveColumns = `id, owner, parent_id, kind, name, size, mime_type, stored_name, visibility, created_at, updated_at, content_hash, trashed_at`
 
 func scanDriveNode(row rowScanner) (DriveNode, error) {
 	var n DriveNode
 	var createdAt, updatedAt string
-	if err := row.Scan(&n.ID, &n.Owner, &n.ParentID, &n.Kind, &n.Name, &n.Size, &n.MimeType, &n.StoredName, &n.Visibility, &createdAt, &updatedAt, &n.TrashedAt); err != nil {
+	if err := row.Scan(&n.ID, &n.Owner, &n.ParentID, &n.Kind, &n.Name, &n.Size, &n.MimeType, &n.StoredName, &n.Visibility, &createdAt, &updatedAt, &n.ContentHash, &n.TrashedAt); err != nil {
 		return DriveNode{}, err
 	}
 	n.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
@@ -260,9 +264,9 @@ func (a *App) freeDriveNameLocked(owner, parentID, name string) (string, error) 
 }
 
 func (a *App) insertDriveNodeLocked(ctx context.Context, tx *sql.Tx, n DriveNode) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO drive_nodes (`+driveColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')`,
+	_, err := tx.ExecContext(ctx, `INSERT INTO drive_nodes (`+driveColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')`,
 		n.ID, n.Owner, n.ParentID, n.Kind, n.Name, n.Size, n.MimeType, n.StoredName, n.Visibility,
-		n.CreatedAt.Format(time.RFC3339Nano), n.UpdatedAt.Format(time.RFC3339Nano))
+		n.CreatedAt.Format(time.RFC3339Nano), n.UpdatedAt.Format(time.RFC3339Nano), n.ContentHash)
 	return err
 }
 
@@ -320,6 +324,24 @@ func (a *App) handleDrive(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.createDriveFile(w, r, user)
+	case path == "backup":
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, http.MethodGet)
+			return
+		}
+		a.backupSummary(w, user)
+	case path == "backup/check":
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, http.MethodPost)
+			return
+		}
+		a.checkBackup(w, r, user)
+	case path == "backup/files":
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, http.MethodPost)
+			return
+		}
+		a.addBackupFile(w, r, user)
 	case path == "batch":
 		if r.Method != http.MethodPost {
 			methodNotAllowed(w, http.MethodPost)
@@ -415,7 +437,7 @@ func (a *App) listDrive(w http.ResponseWriter, r *http.Request, user authUser) {
 			writeDriveError(w, err)
 			return
 		}
-		folder.fillURLs()
+		a.fillDriveURLs(&folder)
 		listing.Folder, listing.Path = &folder, path
 		inheritShared = folder.sharedEffective()
 		rows, err = a.db.Query(`SELECT `+driveColumns+` FROM drive_nodes WHERE parent_id = ? AND trashed_at = ''`, folder.ID)
@@ -460,7 +482,7 @@ func (a *App) listDrive(w http.ResponseWriter, r *http.Request, user authUser) {
 		listing.Items = roots
 	}
 	for i := range listing.Items {
-		listing.Items[i].fillURLs()
+		a.fillDriveURLs(&listing.Items[i])
 	}
 	if err := a.fillDriveFolderStatsLocked(listing.Items); err != nil {
 		writeDriveError(w, err)
@@ -551,42 +573,7 @@ func (a *App) ensureDriveFolder(w http.ResponseWriter, r *http.Request, user aut
 		return
 	}
 	a.mu.Lock()
-	folder, created, err := func() (DriveNode, bool, error) {
-		if _, err := a.ownedDriveFolderLocked(body.ParentID, user); err != nil {
-			return DriveNode{}, false, err
-		}
-		parentID := body.ParentID
-		var current DriveNode
-		created := false
-		for _, name := range names {
-			existing, err := scanDriveNode(a.db.QueryRow(`SELECT `+driveColumns+` FROM drive_nodes WHERE owner = ? AND parent_id = ? AND name = ? AND trashed_at = ''`, user.Username, parentID, name))
-			switch {
-			case err == nil && existing.Kind == driveFolder:
-				current = existing
-			case err == nil:
-				return DriveNode{}, false, fmt.Errorf("%w：“%s”", errDriveConflict, name)
-			case errors.Is(err, sql.ErrNoRows):
-				now := time.Now().UTC()
-				current = DriveNode{ID: randomID(), Owner: user.Username, ParentID: parentID, Kind: driveFolder, Name: name, Visibility: visibilityPrivate, CreatedAt: now, UpdatedAt: now}
-				tx, err := a.db.Begin()
-				if err != nil {
-					return DriveNode{}, false, err
-				}
-				if err := a.insertDriveNodeLocked(r.Context(), tx, current); err != nil {
-					_ = tx.Rollback()
-					return DriveNode{}, false, err
-				}
-				if err := tx.Commit(); err != nil {
-					return DriveNode{}, false, err
-				}
-				created = true
-			default:
-				return DriveNode{}, false, err
-			}
-			parentID = current.ID
-		}
-		return current, created, nil
-	}()
+	folder, created, err := a.ensureDriveFolderLocked(r.Context(), user, body.ParentID, names)
 	a.mu.Unlock()
 	if err != nil {
 		writeDriveError(w, err)
@@ -598,12 +585,63 @@ func (a *App) ensureDriveFolder(w http.ResponseWriter, r *http.Request, user aut
 	writeJSON(w, http.StatusOK, folder)
 }
 
+// ensureDriveFolderLocked does ensureDriveFolder's work: it returns the folder at names
+// below parentID and whether any level had to be created.
+func (a *App) ensureDriveFolderLocked(ctx context.Context, user authUser, parentID string, names []string) (DriveNode, bool, error) {
+	if _, err := a.ownedDriveFolderLocked(parentID, user); err != nil {
+		return DriveNode{}, false, err
+	}
+	var current DriveNode
+	created := false
+	for _, name := range names {
+		existing, err := scanDriveNode(a.db.QueryRow(`SELECT `+driveColumns+` FROM drive_nodes WHERE owner = ? AND parent_id = ? AND name = ? AND trashed_at = ''`, user.Username, parentID, name))
+		switch {
+		case err == nil && existing.Kind == driveFolder:
+			current = existing
+		case err == nil:
+			return DriveNode{}, false, fmt.Errorf("%w：“%s”", errDriveConflict, name)
+		case errors.Is(err, sql.ErrNoRows):
+			now := time.Now().UTC()
+			current = DriveNode{ID: randomID(), Owner: user.Username, ParentID: parentID, Kind: driveFolder, Name: name, Visibility: visibilityPrivate, CreatedAt: now, UpdatedAt: now}
+			tx, err := a.db.Begin()
+			if err != nil {
+				return DriveNode{}, false, err
+			}
+			if err := a.insertDriveNodeLocked(ctx, tx, current); err != nil {
+				_ = tx.Rollback()
+				return DriveNode{}, false, err
+			}
+			if err := tx.Commit(); err != nil {
+				return DriveNode{}, false, err
+			}
+			created = true
+		default:
+			return DriveNode{}, false, err
+		}
+		parentID = current.ID
+	}
+	return current, created, nil
+}
+
 // addDriveFile records a file already placed at storedPath (inside driveDir) as a new node,
 // deleting uploadID's row in the same transaction when it came from an upload.
 func (a *App) addDriveFile(ctx context.Context, user authUser, parentID, fileName, declaredType, storedPath string, size int64, uploadID string) (DriveNode, error) {
 	attachment, finalPath := finishAttachment("", storedPath, fileName, declaredType, size)
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.insertDriveFileLocked(ctx, user, parentID, attachment, finalPath, uploadID, nil)
+}
+
+// backupRecord is what insertDriveFileLocked notes about a file that came from a photo backup.
+type backupRecord struct {
+	Hash    string
+	Alias   string // second identity for videos, "" otherwise
+	TakenOn string // "2026-12-25", or "" when the file does not say
+}
+
+// insertDriveFileLocked records the file at finalPath as a new node in parentID, together
+// with its backup record if it has one. On failure the file is removed again.
+func (a *App) insertDriveFileLocked(ctx context.Context, user authUser, parentID string, attachment Attachment, finalPath, uploadID string, backup *backupRecord) (DriveNode, error) {
 	if _, err := a.ownedDriveFolderLocked(parentID, user); err != nil {
 		_ = os.Remove(finalPath)
 		return DriveNode{}, err
@@ -622,6 +660,9 @@ func (a *App) addDriveFile(ctx context.Context, user authUser, parentID, fileNam
 	if !isUploadID(n.ID) {
 		n.ID = randomID()
 	}
+	if backup != nil {
+		n.ContentHash = backup.Hash
+	}
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		_ = os.Remove(finalPath)
@@ -631,6 +672,14 @@ func (a *App) addDriveFile(ctx context.Context, user authUser, parentID, fileNam
 		_ = tx.Rollback()
 		_ = os.Remove(finalPath)
 		return DriveNode{}, err
+	}
+	if backup != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO drive_backups (owner, hash, alias, taken_on, created_at) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT(owner, hash) DO NOTHING`, user.Username, backup.Hash, backup.Alias, backup.TakenOn, now.Format(time.RFC3339Nano)); err != nil {
+			_ = tx.Rollback()
+			_ = os.Remove(finalPath)
+			return DriveNode{}, err
+		}
 	}
 	if uploadID != "" {
 		res, err := tx.ExecContext(ctx, `DELETE FROM uploads WHERE id = ?`, uploadID)
@@ -649,7 +698,7 @@ func (a *App) addDriveFile(ctx context.Context, user authUser, parentID, fileNam
 		_ = os.Remove(finalPath)
 		return DriveNode{}, err
 	}
-	n.fillURLs()
+	a.fillDriveURLs(&n)
 	return n, nil
 }
 
@@ -773,7 +822,7 @@ func (a *App) updateDriveNode(w http.ResponseWriter, r *http.Request, user authU
 		writeDriveError(w, err)
 		return
 	}
-	node.fillURLs()
+	a.fillDriveURLs(&node)
 	// Sharing changes and moves can change what others see anywhere, so tell everyone.
 	a.events.publishDrive("")
 	writeJSON(w, http.StatusOK, node)
@@ -790,6 +839,10 @@ func (a *App) serveDriveFile(w http.ResponseWriter, r *http.Request, user authUs
 	attachment := Attachment{Name: node.Name, StoredName: node.StoredName, Size: node.Size, MimeType: node.MimeType}
 	path := filepath.Join(a.driveDir(), node.StoredName)
 	if preview {
+		if !isSafePreviewMimeType(node.MimeType) {
+			attachment.Name, attachment.MimeType = jpegName(node.Name), "image/jpeg"
+			path = a.drivePreviewPath(node.StoredName)
+		}
 		servePreview(w, r, attachment, path)
 		return
 	}

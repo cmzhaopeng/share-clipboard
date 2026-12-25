@@ -128,7 +128,7 @@ func (a *App) restoreDriveNode(w http.ResponseWriter, r *http.Request, user auth
 		writeDriveError(w, err)
 		return
 	}
-	node.fillURLs()
+	a.fillDriveURLs(&node)
 	if node.sharedEffective() {
 		a.events.publishDrive("")
 	} else {
@@ -271,5 +271,6 @@ func (a *App) removeDriveFiles(stored []string) {
 		if err := os.Remove(filepath.Join(a.driveDir(), name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("drive: remove %s: %v", name, err)
 		}
+		_ = os.Remove(a.drivePreviewPath(name))
 	}
 }

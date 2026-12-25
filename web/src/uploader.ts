@@ -10,6 +10,8 @@ export const MAX_ITEM_FILES = 100;
 // For the photo buttons. Naming HEIC explicitly lets iOS hand over the original instead of
 // converting every picked photo to JPEG first (the server converts HEIC itself).
 export const PHOTO_ACCEPT = 'image/heic,image/heif,image/*,video/*';
+// Largest file the server takes; matches maxUploadBytes in internal/app/uploads.go.
+export const MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_RETRIES = 6;
 const CHUNK_TIMEOUT_MS = 120_000;
 
@@ -28,8 +30,17 @@ export class UploadHttpError extends Error {
   }
 }
 
+// Content hashes of files whose contents are known (photo backup). iOS hands out a fresh copy
+// of a photo each time it is picked, so its modification time cannot be relied on.
+const contentHashes = new WeakMap<File, string>();
+
+export function identifyByContent(file: File, hash: string) {
+  contentHashes.set(file, hash);
+}
+
 function resumeKey(file: File): string {
-  return `upload-resume:${file.name}:${file.size}:${file.lastModified}`;
+  const hash = contentHashes.get(file);
+  return hash ? `upload-resume:${hash}` : `upload-resume:${file.name}:${file.size}:${file.lastModified}`;
 }
 
 function rememberUpload(file: File, id: string) {
@@ -40,7 +51,7 @@ function rememberUpload(file: File, id: string) {
   }
 }
 
-function rememberedUpload(file: File): string | null {
+export function rememberedUpload(file: File): string | null {
   try {
     return localStorage.getItem(resumeKey(file));
   } catch {
@@ -69,19 +80,25 @@ async function errorFrom(response: Response): Promise<UploadHttpError> {
   return new UploadHttpError(message, response.status, offset);
 }
 
-async function startUpload(file: File): Promise<UploadStatus> {
-  const response = await fetch('/api/uploads', {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: file.name, size: file.size, mimeType: file.type }),
-  });
+// requestJSON is fetch whose failures carry the HTTP status, which tells a refused request
+// from a server that is having trouble.
+export async function requestJSON<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, { credentials: 'include', ...init });
   if (!response.ok) throw await errorFrom(response);
-  return (await response.json()) as UploadStatus;
+  return (await response.json()) as T;
 }
 
-async function getUpload(id: string): Promise<UploadStatus | null> {
-  const response = await fetch(`/api/uploads/${encodeURIComponent(id)}`, { credentials: 'include' });
+function startUpload(file: File, signal: AbortSignal): Promise<UploadStatus> {
+  return requestJSON<UploadStatus>('/api/uploads', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: file.name, size: file.size, mimeType: file.type }),
+    signal,
+  });
+}
+
+async function getUpload(id: string, signal?: AbortSignal): Promise<UploadStatus | null> {
+  const response = await fetch(`/api/uploads/${encodeURIComponent(id)}`, { credentials: 'include', signal });
   if (response.status === 404) return null;
   if (!response.ok) throw await errorFrom(response);
   return (await response.json()) as UploadStatus;
@@ -114,7 +131,7 @@ export async function findResumableUpload(file: File): Promise<UploadStatus | nu
   }
 }
 
-function abortError(): DOMException {
+export function abortError(): DOMException {
   return new DOMException('上传已暂停', 'AbortError');
 }
 
@@ -197,6 +214,8 @@ type UploadOptions = {
   signal: AbortSignal;
   onUploadId?: (id: string) => void;
   onProgress?: (loaded: number) => void;
+  // How often to retry a failed chunk before giving up: 0 for callers that do it themselves.
+  retries?: number;
 };
 
 // uploadFile sends file to the server, resuming uploadId when it still exists, and
@@ -218,11 +237,11 @@ async function ensureReadable(file: File) {
   }
 }
 
-export async function uploadFile(file: File, { uploadId, signal, onUploadId, onProgress }: UploadOptions): Promise<string> {
+export async function uploadFile(file: File, { uploadId, signal, onUploadId, onProgress, retries = MAX_RETRIES }: UploadOptions): Promise<string> {
   await ensureReadable(file);
-  let status = uploadId ? await getUpload(uploadId) : null;
+  let status = uploadId ? await getUpload(uploadId, signal) : null;
   if (!status) {
-    status = await startUpload(file);
+    status = await startUpload(file, signal);
     rememberUpload(file, status.id);
   }
   const id = status.id;
@@ -248,12 +267,12 @@ export async function uploadFile(file: File, { uploadId, signal, onUploadId, onP
         if (++failures > MAX_RETRIES) throw err;
         continue;
       }
-      if (!retryable(err) || ++failures > MAX_RETRIES) throw err;
+      if (!retryable(err) || ++failures > retries) throw err;
       // A failed send can also mean the file itself became unreadable; that never recovers.
       if (!(err instanceof UploadHttpError)) await ensureReadable(file);
       await sleep(Math.min(16_000, 1000 * 2 ** (failures - 1)), signal);
       try {
-        const current = await getUpload(id);
+        const current = await getUpload(id, signal);
         if (!current) throw new UploadHttpError('上传已过期，请重新发送', 404);
         offset = current.offset;
         onProgress?.(offset);

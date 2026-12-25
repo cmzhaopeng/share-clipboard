@@ -18,6 +18,8 @@ import {
 } from './api';
 import ApiTokensPanel from './ApiTokensPanel';
 import AppearancePanel from './AppearancePanel';
+import { backupUnfinished, setBackupUser } from './backup';
+import { BackupBadge } from './BackupPanel';
 import DrivePanel from './DrivePanel';
 import { pickedFromDrop } from './dropFiles';
 import AttachmentViewer, { fileExtension } from './AttachmentViewer';
@@ -119,6 +121,10 @@ function App() {
   // Reloading for a new release must not throw away a draft, an upload or an open file.
   safeToReloadRef.current = view === 'clipboard' && !busy && !message.trim() && pendingFiles.length === 0 && !viewing && !settingsOpen;
 
+  useEffect(() => {
+    setBackupUser(authenticated ? currentUser : '');
+  }, [authenticated, currentUser]);
+
   // Home-screen web apps have no pull-to-refresh and are often resumed from the background:
   // reload the list whenever the app comes back to the foreground, and pick up a new release.
   useEffect(() => {
@@ -127,7 +133,7 @@ function App() {
       if (document.visibilityState !== 'visible') return;
       void refreshItems(true);
       void newerBuildAvailable().then((newer) => {
-        if (!newer) return;
+        if (!newer || backupUnfinished()) return;
         if (safeToReloadRef.current && mayAutoReload()) autoReload();
         else setUpdateReady(true);
       });
@@ -156,9 +162,19 @@ function App() {
     };
     source.onerror = () => setLive(false);
     source.addEventListener('item', reload);
-    source.addEventListener('drive', () => setDriveReload((n) => n + 1));
+    // A photo backup announces every file it stores, so events that come thick and fast share a reload.
+    let driveTimer: number | undefined;
+    let driveReloadedAt = 0;
+    source.addEventListener('drive', () => {
+      driveTimer ??= window.setTimeout(() => {
+        driveTimer = undefined;
+        driveReloadedAt = Date.now();
+        setDriveReload((n) => n + 1);
+      }, Math.max(0, driveReloadedAt + 5000 - Date.now()));
+    });
     return () => {
       window.clearTimeout(timer);
+      window.clearTimeout(driveTimer);
       source.close();
       setLive(false);
     };
@@ -719,7 +735,7 @@ function App() {
           剪贴板
         </button>
         <button type="button" className={view === 'drive' ? 'active' : ''} aria-current={view === 'drive' ? 'page' : undefined} onClick={() => switchView('drive')}>
-          网盘
+          网盘 <BackupBadge />
         </button>
       </nav>
 

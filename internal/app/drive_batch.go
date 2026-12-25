@@ -206,6 +206,7 @@ func (a *App) copyDriveNodeLocked(r *http.Request, id, target string, user authU
 		c := DriveNode{
 			ID: newIDs[n.ID], Owner: user.Username, ParentID: newIDs[n.ParentID], Kind: n.Kind, Name: n.Name,
 			Size: n.Size, MimeType: n.MimeType, Visibility: visibilityPrivate, CreatedAt: now, UpdatedAt: now,
+			ContentHash: n.ContentHash,
 		}
 		if n.ID == source.ID {
 			c.ParentID, c.Name = target, rootName
@@ -221,6 +222,9 @@ func (a *App) copyDriveNodeLocked(r *http.Request, id, target string, user authU
 				}
 			}
 			created = append(created, dst)
+			if preview := a.drivePreviewPath(c.StoredName); os.Link(a.drivePreviewPath(n.StoredName), preview) == nil {
+				created = append(created, preview)
+			}
 		}
 		if err := a.insertDriveNodeLocked(r.Context(), tx, c); err != nil {
 			_ = tx.Rollback()

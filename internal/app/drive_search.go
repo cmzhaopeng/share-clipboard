@@ -73,7 +73,7 @@ func (a *App) searchDrive(w http.ResponseWriter, r *http.Request, user authUser)
 			continue
 		}
 		node.Location = chainLocation(path[:len(path)-1])
-		node.fillURLs()
+		a.fillDriveURLs(&node)
 		results = append(results, node)
 	}
 	if err := a.fillDriveFolderStatsLocked(results); err != nil {

@@ -69,6 +69,16 @@ Shared Clipboard is designed for the simple case of moving content between your 
 - "存网盘" on any clipboard attachment keeps a copy in the drive (hard link, no extra space) that outlives the clipboard item
 - Drive files live in `DATA_DIR/files/drive/`, so the backup job includes them
 
+### Photo backup (备份手机相册)
+- On a phone the drive starts with a backup card: pick photos and videos in the system photo picker, as many as you like, and the rest is automatic. A web page cannot read the photo library by itself, so this one step remains
+- Incremental: files are recognized by their contents, so whatever was sent before is skipped, also after it was renamed or moved in the drive. Photos uploaded to the drive by hand count too
+- One-way: deleting photos on the phone never touches the drive. A photo that was deleted in the drive is not sent again unless you ask for it ("重新传")
+- Stored under `相册备份/<month taken>/` exactly as the phone hands them over: HEIC stays HEIC, with a JPEG preview for browsers that cannot show it
+- Shows what is left (files, size, time), keeps the screen on, and carries on by itself after a lost connection, a locked phone or a server restart. If the page was closed, picking the same photos again continues where it stopped
+- A file counts as backed up only after its hash matched the one taken on the phone and it was flushed to disk. Files that failed are listed, with a warning not to delete them from the phone
+- The server keeps 3 GB of disk space free; what does not fit is listed as failed
+- Limits set by iOS: web pages get only the still picture of a Live Photo, and a re-encoded copy of each video instead of the original. As those copies differ every time, videos are recognized by name, time taken, length and picture size; an edit that changes none of these is not noticed
+
 ### Authentication and access
 - Username/password login
 - Persistent cookie-based browser session
@@ -118,6 +128,13 @@ The drive API takes the same finished uploads: `POST /api/drive/files` with `{"p
 (to the recycle bin; `?permanent=1` deletes for good), `GET /api/drive/list?scope=trash`, `POST /api/drive/restore` `{"id"}`,
 `DELETE /api/drive/trash` (empty the bin), `GET /api/drive/search?scope=mine|shared&q=...` and `GET /api/drive/zip/{folderId}`.
 Folders in list, search and recycle-bin responses carry `fileCount` and `totalSize` (bytes), counted over everything below them.
+
+The photo backup asks which files are new with `POST /api/drive/backup/check` `{"files":[{"hash","alias","size"}]}` (up to 500), which
+returns `{"known":[hash],"removed":[hash]}`; `removed` were backed up before and have since been deleted in the drive. It then
+files each finished upload with `POST /api/drive/backup/files`, a multipart form with `uploadId`, `hash`, `month` (`2026-12`) and
+optionally `takenOn` (`2026-12-25`), `alias` and `preview` (a JPEG). `GET /api/drive/backup` returns `count`, `latest` and
+`availableBytes`. `hash` is the SHA-256 of the SHA-256 digests of the file's successive 4 MiB pieces, in hex; `alias` is any other
+SHA-256 that stays the same when the file is re-encoded.
 
 Partial uploads live in `DATA_DIR/uploads` (not backed up) and are dropped after 24 hours without progress.
 
@@ -223,13 +240,13 @@ Typical production layout:
 
 ### Backups
 
-Install `deploy/backup.sh` as `/opt/shared-clipboard/backup.sh`, create `/var/backups/shared-clipboard` owned by the service user (mode 700), install the two units into `/etc/systemd/system`, then `systemctl enable --now shared-clipboard-backup.timer`. Each run writes `/var/backups/shared-clipboard/<timestamp>/{clipboard.db,files/}` and points `latest` at it.
+Install `deploy/backup.sh` as `/opt/shared-clipboard/backup.sh`, create `/var/backups/shared-clipboard` owned by the service user (mode 700), install the two units into `/etc/systemd/system`, then `systemctl enable --now shared-clipboard-backup.timer`. Each run writes `/var/backups/shared-clipboard/<timestamp>/{clipboard.db,files/}` and points `latest` at it. Stored files are hard-linked, so snapshots take up no space of their own as long as the data and the backups are on the same file system. JPEG previews of HEIC photos (`DATA_DIR/previews`) are not included.
 
 To restore: stop the service, copy `clipboard.db` and `files/` from a snapshot into the data directory (removing any `clipboard.db-wal`/`-shm`), fix ownership, and start the service again.
 
 ### HEIC photos
 
-iPhones copy and save photos as HEIC, which most browsers cannot show. If `heif-convert` (or `heif-dec`) is on the server's `PATH`, HEIC uploads are converted to JPEG on arrival and existing HEIC attachments are converted at startup. On Debian/Ubuntu: `apt install libheif-examples libheif-plugin-libde265` (the plugin provides the HEVC decoder). Without it, HEIC files are stored and downloadable as-is.
+iPhones copy and save photos as HEIC, which most browsers cannot show. If `heif-convert` (or `heif-dec`) is on the server's `PATH`, HEIC uploads are converted to JPEG on arrival and existing HEIC attachments are converted at startup. On Debian/Ubuntu: `apt install libheif-examples libheif-plugin-libde265` (the plugin provides the HEVC decoder). Without it, HEIC files are stored and downloadable as-is. The photo backup always keeps the HEIC file and uses the converter only for the preview, when the phone did not send one.
 
 ### Reverse proxy note
 
